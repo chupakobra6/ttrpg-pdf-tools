@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import fitz
+import pymupdf
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -16,18 +16,18 @@ from scripts.pdf_form_editor import FileConflict, PdfFormEditor
 
 
 def make_pdf(path: Path) -> None:
-    with fitz.open() as doc:
+    with pymupdf.open() as doc:
         page = doc.new_page(width=200, height=200)
-        text = fitz.Widget()
+        text = pymupdf.Widget()
         text.field_name = "Name"
-        text.field_type = fitz.PDF_WIDGET_TYPE_TEXT
+        text.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
         text.field_value = "Original"
-        text.rect = fitz.Rect(20, 30, 180, 60)
+        text.rect = pymupdf.Rect(20, 30, 180, 60)
         page.add_widget(text)
-        checkbox = fitz.Widget()
+        checkbox = pymupdf.Widget()
         checkbox.field_name = "Ready"
-        checkbox.field_type = fitz.PDF_WIDGET_TYPE_CHECKBOX
-        checkbox.rect = fitz.Rect(20, 80, 40, 100)
+        checkbox.field_type = pymupdf.PDF_WIDGET_TYPE_CHECKBOX
+        checkbox.rect = pymupdf.Rect(20, 80, 40, 100)
         page.add_widget(checkbox)
         doc.save(path)
 
@@ -43,7 +43,7 @@ class SnapshotSaveTests(unittest.TestCase):
                 editor.set_text("Name", "Unsaved input")
                 if change == "external":
                     # An uncooperative writer: no tool locks or editor API.
-                    with fitz.open(path) as doc:
+                    with pymupdf.open(path) as doc:
                         page = doc[0]
                         widget = next(page.widgets())
                         widget.field_value = "External"
@@ -114,7 +114,7 @@ finally:
             replace = os.replace
             def external_after_replace(temporary, target):
                 replace(temporary, target)
-                with fitz.open(target) as doc:
+                with pymupdf.open(target) as doc:
                     page = doc[0]
                     widget = next(page.widgets())
                     widget.field_value = "Later external edit"
@@ -153,7 +153,7 @@ finally:
             self.addCleanup(saved.close)
             self.assertEqual(saved.field_value("Name"), "New name")
             self.assertTrue(saved.checkbox_checked("Ready"))
-            with fitz.open(stream=before, filetype="pdf") as original:
+            with pymupdf.open(stream=before, filetype="pdf") as original:
                 self.assertNotEqual(original[0].get_pixmap().samples, saved.doc[0].get_pixmap().samples)
             self.assertGreater(saved.doc[0].get_pixmap().width, 0)
             self.assertFalse(list(path.parent.glob(".tmp_edit_*")))

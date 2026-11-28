@@ -5,10 +5,11 @@ import os
 import re
 import tempfile
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-import fitz
+import pymupdf
 
 if __package__:
     from .pdf_file_state import FileConflict, file_version, publish, read_snapshot
@@ -37,6 +38,9 @@ WRAPPED_MULTILINE_LINE_HEIGHT = 1.08
 CONSERVATIVE_EXPLICIT_MULTILINE_LINE_HEIGHT = 1.18
 CONSERVATIVE_WRAPPED_MULTILINE_LINE_HEIGHT = 1.14
 FIELD_REF_PATTERN = re.compile(r"(\d+)\s+0\s+R")
+WIDGET_KIDS_PATTERN = re.compile(r"\[\s*(?:\d+\s+0\s+R\s*)*\]")
+WIDGET_RECT_TOLERANCE = 0.0001
+EDITABLE_FIELD_TYPES = frozenset({"Text", "CheckBox", "ComboBox", "Button"})
 DA_PATTERN = re.compile(
     r"^(?P<prefix>.*?)(?P<font>/\S+)\s+(?P<size>[0-9]+(?:\.[0-9]+)?)\s+Tf(?P<suffix>.*)$"
 )
@@ -74,19 +78,19 @@ def normalize_text(value: str | None) -> str:
     )
 
 
-def build_font(font_name: str | None) -> fitz.Font:
+def build_font(font_name: str | None) -> pymupdf.Font:
     candidates = [font_name, "Helvetica", "helv"]
     for candidate in candidates:
         if not candidate:
             continue
         try:
-            return fitz.Font(candidate)
+            return pymupdf.Font(candidate)
         except Exception:
             continue
-    return fitz.Font("Helvetica")
+    return pymupdf.Font("Helvetica")
 
 
-def wrap_paragraph(paragraph: str, font: fitz.Font, size: float, width: float) -> list[str]:
+def wrap_paragraph(paragraph: str, font: pymupdf.Font, size: float, width: float) -> list[str]:
     if not paragraph:
         return [""]
 
@@ -107,7 +111,7 @@ def wrap_paragraph(paragraph: str, font: fitz.Font, size: float, width: float) -
     return lines
 
 
-def wrapped_lines(text: str, font: fitz.Font, size: float, width: float) -> list[str]:
+def wrapped_lines(text: str, font: pymupdf.Font, size: float, width: float) -> list[str]:
     lines: list[str] = []
     for paragraph in normalize_text(text).split("\n"):
         lines.extend(wrap_paragraph(paragraph, font, size, width))
@@ -116,7 +120,7 @@ def wrapped_lines(text: str, font: fitz.Font, size: float, width: float) -> list
 
 def fits_single_line(
     text: str,
-    font: fitz.Font,
+    font: pymupdf.Font,
     size: float,
     width: float,
     height: float,
@@ -124,13 +128,13 @@ def fits_single_line(
     return font.text_length(text, size) <= width and size <= height * SINGLELINE_HEIGHT_FACTOR
 
 
-def singleline_width_padding(rect: fitz.Rect) -> float:
+def singleline_width_padding(rect: pymupdf.Rect) -> float:
     return min(SINGLELINE_MAX_WIDTH_PADDING, max(SINGLELINE_MIN_WIDTH_PADDING, rect.width * 0.08))
 
 
 def fits_multiline(
     text: str,
-    font: fitz.Font,
+    font: pymupdf.Font,
     size: float,
     width: float,
     height: float,
@@ -183,9 +187,9 @@ def build_da(existing_da: str, size: float) -> str:
     return " ".join(parts)
 
 
-def image_rect_fit(container: fitz.Rect, image_width: float, image_height: float) -> fitz.Rect:
+def image_rect_fit(container: pymupdf.Rect, image_width: float, image_height: float) -> pymupdf.Rect:
     if image_width <= 0 or image_height <= 0:
-        return fitz.Rect(container)
+        return pymupdf.Rect(container)
     container_width = max(1.0, container.width)
     container_height = max(1.0, container.height)
     scale = min(container_width / image_width, container_height / image_height)
@@ -193,12 +197,12 @@ def image_rect_fit(container: fitz.Rect, image_width: float, image_height: float
     draw_height = image_height * scale
     x0 = container.x0 + (container_width - draw_width) / 2
     y0 = container.y0 + (container_height - draw_height) / 2
-    return fitz.Rect(x0, y0, x0 + draw_width, y0 + draw_height)
+    return pymupdf.Rect(x0, y0, x0 + draw_width, y0 + draw_height)
 
 
 def image_dimensions(image_bytes: bytes) -> tuple[float, float] | None:
     try:
-        image_doc = fitz.open(stream=image_bytes)
+        image_doc = pymupdf.open(stream=image_bytes)
     except Exception:
         return None
     try:
@@ -215,7 +219,7 @@ def image_dimensions(image_bytes: bytes) -> tuple[float, float] | None:
 @dataclass
 class WidgetRef:
     name: str
-    widget: fitz.Widget
+    widget: pymupdf.Widget
     xref: int
     field_type: str
     page_number: int
@@ -243,12 +247,25 @@ class FieldInfo:
     single_line: bool = False
 
 
+def editable_field_types(fields: Iterable[tuple[str, str, bool]]) -> dict[str, str]:
+    types: dict[str, str] = {}
+    blocked: set[str] = set()
+    for name, field_type, readonly in fields:
+        previous_type = types.setdefault(name, field_type)
+        if readonly or previous_type != field_type:
+            blocked.add(name)
+    return {
+        name: field_type for name, field_type in types.items()
+        if name and name not in blocked and field_type in EDITABLE_FIELD_TYPES
+    }
+
+
 class PdfFormEditor:
     def __init__(self, path: Path | str, profile: FormProfile | None = None, *, profile_root: Path = PROJECT_ROOT):
         self.path = Path(path).resolve()
         snapshot = read_snapshot(self.path)
         self.source_version = snapshot.version
-        self.doc = fitz.open(stream=snapshot.data, filetype="pdf")
+        self.doc = pymupdf.open(stream=snapshot.data, filetype="pdf")
         self.pages = [self.doc.load_page(i) for i in range(len(self.doc))]
         self.widgets_by_name: dict[str, list[WidgetRef]] = defaultdict(list)
         self.field_xrefs_by_name: dict[str, list[int]] = defaultdict(list)
@@ -259,6 +276,8 @@ class PdfFormEditor:
             if self.profile:
                 self.profile.validate_fields(fields)
             self.template_profile = self.profile.id if self.profile else None
+            if self.profile and self.profile.repair_widget_kids:
+                self._repair_widget_kids()
         except Exception:
             self.close()
             raise
@@ -281,8 +300,8 @@ class PdfFormEditor:
         os.close(temp_fd)
         temp_path = Path(temp_name)
         try:
-            self.doc.save(temp_path, garbage=3, deflate=True, encryption=fitz.PDF_ENCRYPT_KEEP)
-            with fitz.open(temp_path) as saved:
+            self.doc.save(temp_path, garbage=3, deflate=True, encryption=pymupdf.PDF_ENCRYPT_KEEP)
+            with pymupdf.open(temp_path) as saved:
                 for page in saved:
                     list(page.widgets() or ())
             # The in-memory document remains available to the caller after conflict.
@@ -337,6 +356,62 @@ class PdfFormEditor:
             return None
         return int(acro_value.split()[0])
 
+    def _widget_pdf_rect(self, xref: int) -> tuple[float, ...]:
+        kind, value = self.doc.xref_get_key(xref, "Rect")
+        if kind != "array":
+            return ()
+        try:
+            coordinates = tuple(float(n) for n in value[1:-1].split())
+        except ValueError:
+            return ()
+        return coordinates if len(coordinates) == 4 else ()
+
+    def _repair_widget_kids(self) -> None:
+        # Some imported forms list copies of page widgets in /Kids.
+        # Replace only a complete, unambiguous set for an existing terminal field.
+        children: dict[int, list[int]] = {}
+        owners: dict[int, set[int]] = defaultdict(set)
+        for parent in {xref for refs in self.field_xrefs_by_name.values() for xref in refs}:
+            kind, value = self.doc.xref_get_key(parent, "Kids")
+            if kind == "array" and WIDGET_KIDS_PATTERN.fullmatch(value):
+                children[parent] = [int(xref) for xref in FIELD_REF_PATTERN.findall(value)]
+                for child in children[parent]:
+                    owners[child].add(parent)
+
+        visible: dict[int, set[int]] = defaultdict(set)
+        for refs in self.widgets_by_name.values():
+            for ref in refs:
+                kind, value = self.doc.xref_get_key(ref.xref, "Parent")
+                if kind == "xref" and (match := FIELD_REF_PATTERN.fullmatch(value)):
+                    visible[int(match[1])].add(ref.xref)
+        page_annots = {xref for page in self.pages for xref, _, _ in page.annot_xrefs()}
+
+        for parent, kids in children.items():
+            named_parent = ("xref", f"{parent} 0 R")
+            on_page = visible[parent]
+            missing = on_page.difference(kids)
+            if not missing:
+                continue
+            phantom = [child for child in kids if child not in on_page]
+            if len(phantom) != len(missing) or any(owners[xref] for xref in missing):
+                continue
+            if any(child in page_annots or owners[child] != {parent}
+                   or self.doc.xref_get_key(child, "Subtype") != ("name", "/Widget")
+                   or self.doc.xref_get_key(child, "Parent") != named_parent for child in phantom):
+                continue
+            rectangles = {xref: self._widget_pdf_rect(xref) for xref in missing}
+            replacements = {}
+            for child in phantom:
+                rect = self._widget_pdf_rect(child)
+                candidates = [xref for xref, target in rectangles.items()
+                              if rect and target and all(abs(a - b) <= WIDGET_RECT_TOLERANCE for a, b in zip(rect, target))]
+                if len(candidates) != 1:
+                    break
+                replacements[child] = candidates[0]
+            if len(replacements) == len(phantom) and set(replacements.values()) == missing:
+                joined = " ".join(f"{replacements.get(child, child)} 0 R" for child in kids)
+                self.doc.xref_set_key(parent, "Kids", f"[{joined}]")
+
     def _set_need_appearances(self) -> None:
         acro_xref = self._acroform_xref()
         if acro_xref is None:
@@ -383,7 +458,7 @@ class PdfFormEditor:
     def _pdf_text_literal(self, value: str) -> str:
         if value == "":
             return "()"
-        return fitz.get_pdf_str(value)
+        return pymupdf.get_pdf_str(value)
 
     def _set_text_xref(self, xref: int, value: str) -> None:
         literal = self._pdf_text_literal(value)
@@ -401,7 +476,7 @@ class PdfFormEditor:
         updated = 0
         for field_name, refs in self.widgets_by_name.items():
             widget_ref = refs[0]
-            if any(ref.widget.field_flags & fitz.PDF_FIELD_IS_READ_ONLY for ref in refs):
+            if any(ref.widget.field_flags & pymupdf.PDF_FIELD_IS_READ_ONLY for ref in refs):
                 continue
             if widget_ref.field_type in ("Text", "ComboBox"):
                 value = str(widget_ref.widget.field_value or "")
@@ -437,7 +512,7 @@ class PdfFormEditor:
 
     def _should_use_conservative_multiline_layout(
         self,
-        font: fitz.Font,
+        font: pymupdf.Font,
         text: str,
         width: float,
         height: float,
@@ -457,7 +532,7 @@ class PdfFormEditor:
             raise KeyError(f"Поле не найдено: {field_name}")
         if any(ref.field_type != field_type for ref in refs):
             raise ValueError(f"Поле {field_name} должно иметь тип {field_type}")
-        if any(ref.widget.field_flags & fitz.PDF_FIELD_IS_READ_ONLY for ref in refs):
+        if any(ref.widget.field_flags & pymupdf.PDF_FIELD_IS_READ_ONLY for ref in refs):
             raise ValueError(f"Поле доступно только для чтения: {field_name}")
         return refs
 
@@ -515,14 +590,14 @@ class PdfFormEditor:
         for skill_name, checked in values.items():
             self.set_checkbox(f"{SKILL_PROFICIENCY_PREFIX}{skill_name}", checked)
 
-    def button_field_names(self) -> list[str]:
-        return sorted(
-            {
-                field_name
-                for field_name, refs in self.widgets_by_name.items()
-                if all(ref.field_type == "Button" and not ref.widget.field_flags & fitz.PDF_FIELD_IS_READ_ONLY for ref in refs)
-            }
+    def editable_field_types(self) -> dict[str, str]:
+        return editable_field_types(
+            (name, ref.field_type, bool(ref.widget.field_flags & pymupdf.PDF_FIELD_IS_READ_ONLY))
+            for name, refs in self.widgets_by_name.items() for ref in refs
         )
+
+    def button_field_names(self) -> list[str]:
+        return sorted(name for name, field_type in self.editable_field_types().items() if field_type == "Button")
 
     def default_image_field_name(self) -> str | None:
         button_names = self.button_field_names()
@@ -547,14 +622,14 @@ class PdfFormEditor:
 
         ref = refs[0]
         page = self.pages[ref.page_number]
-        rect = fitz.Rect(ref.x0, ref.y0, ref.x1, ref.y1)
-        target = fitz.Rect(
+        rect = pymupdf.Rect(ref.x0, ref.y0, ref.x1, ref.y1)
+        target = pymupdf.Rect(
             rect.x0 + inset,
             rect.y0 + inset,
             rect.x1 - inset,
             rect.y1 - inset,
         )
-        draw_rect = fitz.Rect(target)
+        draw_rect = pymupdf.Rect(target)
         dims = image_dimensions(image_bytes)
         if dims is not None:
             draw_rect = image_rect_fit(target, dims[0], dims[1])
@@ -591,14 +666,14 @@ class PdfFormEditor:
 
     def compute_font_size(
         self,
-        widget: fitz.Widget,
+        widget: pymupdf.Widget,
         text: str,
         field_name: str | None = None,
     ) -> float:
         rect = widget.rect
         font = build_font(getattr(widget, "text_font", None))
         normalized = normalize_text(text)
-        single_line = widget.text_maxlen == 1 or widget.field_flags & fitz.PDF_TX_FIELD_IS_COMB
+        single_line = widget.text_maxlen == 1 or widget.field_flags & pymupdf.PDF_TX_FIELD_IS_COMB
         multiline = not single_line and (
             "\n" in normalized or rect.height >= MULTILINE_HEIGHT_THRESHOLD
         )
@@ -752,7 +827,7 @@ class PdfFormEditor:
 
     def _apply_text_widget_font_size(self, ref: WidgetRef, size: float) -> int:
         widget = ref.widget
-        if widget.field_flags & fitz.PDF_FIELD_IS_READ_ONLY:
+        if widget.field_flags & pymupdf.PDF_FIELD_IS_READ_ONLY:
             return 0
         current_size = float(getattr(widget, "text_fontsize", 0.0) or 0.0)
         if abs(current_size - size) < 0.05:
@@ -811,10 +886,10 @@ class PdfFormEditor:
                         y0=ref.y0,
                         x1=ref.x1,
                         y1=ref.y1,
-                        readonly=bool(ref.widget.field_flags & fitz.PDF_FIELD_IS_READ_ONLY),
+                        readonly=bool(ref.widget.field_flags & pymupdf.PDF_FIELD_IS_READ_ONLY),
                         choices=tuple(ref.widget.choice_values or ()) if ref.field_type == "ComboBox" else (),
                         max_length=int(ref.widget.text_maxlen or 0),
-                        single_line=bool(ref.widget.text_maxlen == 1 or ref.widget.field_flags & fitz.PDF_TX_FIELD_IS_COMB),
+                        single_line=bool(ref.widget.text_maxlen == 1 or ref.widget.field_flags & pymupdf.PDF_TX_FIELD_IS_COMB),
                     )
                 )
         return sorted(fields, key=lambda item: (item.page_number, item.y0, item.x0, item.name))

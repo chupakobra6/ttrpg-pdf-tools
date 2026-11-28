@@ -17,7 +17,7 @@ def render_library(library: PdfLibrary, system: str, kind: str, query: str, mess
     options = ''.join(f'<option value="{html.escape(identifier)}"{" selected" if identifier==system else ""}>{html.escape(name)}</option>' for identifier,name in systems.items())
     kinds = ''.join(f'<option value="{identifier}"{" selected" if identifier==kind else ""}>{name}</option>' for identifier,name in KINDS.items())
     cards = []
-    for item in library.list_items(system,kind,query):
+    for item in library.list_items(system,kind,query,catalog=catalog):
         identifier = quote(item['id'])
         capabilities = item.get('capabilities',{})
         counts = capabilities.get('fields',{})
@@ -28,7 +28,7 @@ def render_library(library: PdfLibrary, system: str, kind: str, query: str, mess
         scope = 'Личный' if item['private'] else 'Из проекта'
         binding = 'Сопоставление полей настроено' if item.get('profile') else 'Фактические поля PDF'
         create = ''
-        if item['kind'] in ('template','character'):
+        if item['kind'] == 'character' or library.offers_working_copy(item):
             action = 'Открыть личный лист' if item['kind']=='character' else 'Создать рабочую копию'
             create = f'''<form method="post" action="/library/create">
               <input type="hidden" name="session" value="{html.escape(session)}">

@@ -8,6 +8,7 @@
     "skill_acrobatics"
   ],
   "text_markers": [],
+  "repair_widget_kids": true,
   "text_fields": {},
   "checkbox_fields": {},
   "image_fields": [

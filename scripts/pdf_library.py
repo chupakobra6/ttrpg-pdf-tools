@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from collections.abc import Iterable
 import hashlib
 import json
 import os
@@ -12,29 +13,39 @@ import re
 import tempfile
 import uuid
 
-import fitz
+import pymupdf
 
 if __package__:
     from .pdf_file_state import FileConflict, locked_files, read_snapshot, publish
+    from .pdf_form_editor import EDITABLE_FIELD_TYPES, editable_field_types
     from .template_profiles import PROJECT_ROOT, detect_profile, load_profiles, profile_from_data
 else:
     from pdf_file_state import FileConflict, locked_files, read_snapshot, publish
+    from pdf_form_editor import EDITABLE_FIELD_TYPES, editable_field_types
     from template_profiles import PROJECT_ROOT, detect_profile, load_profiles, profile_from_data
 
 KINDS = {'template':'Шаблон', 'reference':'Памятка', 'rules':'Книга правил', 'homebrew':'Домашние правила', 'character':'Личный лист'}
 
 
+def pdf_fields(document: pymupdf.Document) -> Iterable[tuple[str, str, bool]]:
+    for page in document:
+        for widget in page.widgets() or ():
+            yield widget.field_name or '', widget.field_type_string, bool(widget.field_flags & pymupdf.PDF_FIELD_IS_READ_ONLY)
+
+
+def has_editable_fields(document: pymupdf.Document) -> bool:
+    return not document.is_encrypted and bool(editable_field_types(pdf_fields(document)))
+
+
 def inspect_pdf(data: bytes) -> dict:
-    with fitz.open(stream=data, filetype='pdf') as document:
+    with pymupdf.open(stream=data, filetype='pdf') as document:
         if document.is_encrypted or not len(document):
             raise ValueError('PDF должен быть непустым и доступным без пароля')
-        fields = Counter()
-        readonly = 0
-        for page in document:
-            for widget in page.widgets() or ():
-                fields[widget.field_type_string] += 1
-                readonly += bool(widget.field_flags & fitz.PDF_FIELD_IS_READ_ONLY)
+        widgets = list(pdf_fields(document))
+        fields = Counter(kind for _, kind, _ in widgets)
+        readonly = sum(read_only for _, _, read_only in widgets)
         return {'pages':len(document), 'fields':dict(fields), 'readonly_fields':readonly,
+                'editable_fields':len(editable_field_types(widgets)),
                 'sha256':hashlib.sha256(data).hexdigest()}
 
 
@@ -117,14 +128,16 @@ class PdfLibrary:
     def _missing(self, identifier: str):
         raise ValueError(f'Материал не найден: {identifier}')
 
-    def list_items(self, system: str = '', kind: str = '', query: str = '') -> list[dict]:
-        return [item for item in self.catalog()['items']
+    def list_items(self, system: str = '', kind: str = '', query: str = '', *, catalog: dict | None = None) -> list[dict]:
+        catalog = self.catalog() if catalog is None else catalog
+        query = query.casefold()
+        return [item for item in catalog['items']
                 if (not system or system in item['systems']) and (not kind or kind==item['kind'])
-                and (not query or query.casefold() in (item['title']+' '+item['path']).casefold())]
+                and (not query or query in (item['title']+' '+item['path']).casefold())]
 
     def _validate_profile(self, identifier: str | None, data: bytes, profile_data: dict | None = None):
         profiles = load_profiles(self.root)
-        with fitz.open(stream=data,filetype='pdf') as doc:
+        with pymupdf.open(stream=data,filetype='pdf') as doc:
             fields = {widget.field_name:widget.field_type_string for page in doc for widget in page.widgets() or ()}
             page_text = doc[0].get_text()
         profile = profile_from_data(profile_data) if profile_data is not None else (profiles.get(identifier) if identifier else detect_profile(fields,page_text,profiles))
@@ -187,21 +200,40 @@ class PdfLibrary:
                 raise
         return {**record,'private':True}
 
+    def offers_working_copy(self, item: dict) -> bool:
+        if item['kind'] != 'template':
+            return False
+        capabilities = item.get('capabilities', {})
+        editable_count = capabilities.get('editable_fields')
+        if isinstance(editable_count, int):
+            return editable_count > 0
+        if not EDITABLE_FIELD_TYPES.intersection(capabilities.get('fields', {})):
+            return False
+        try:
+            with pymupdf.open(self.resolve_path(item['path'])) as document:
+                return has_editable_fields(document)
+        except (OSError, ValueError, pymupdf.FileDataError):
+            return False
+
     def create_working_copy(self, identifier: str, copy_id: str | None = None) -> Path:
         item = self.item(identifier)
         source = self.resolve_path(item['path'])
         if item['kind']=='character':
             return source
+        if item['kind'] != 'template':
+            raise ValueError('Этот материал доступен для просмотра')
         token = copy_id or uuid.uuid4().hex
         if not re.fullmatch(r'[a-f0-9]{32}',token):
             raise ValueError('Некорректный идентификатор создания листа')
         target = self.root/'templates/local/characters'/item['systems'][0]/(identifier+'-'+token+'.pdf')
-        target.parent.mkdir(parents=True,exist_ok=True)
         if target.is_file():
             return target
         snapshot = read_snapshot(source)
-        inspect_pdf(snapshot.data)
+        with pymupdf.open(stream=snapshot.data, filetype='pdf') as document:
+            if not has_editable_fields(document):
+                raise ValueError('Этот PDF доступен для просмотра. Редактируемых полей нет.')
         self._validate_profile(item.get('profile'),snapshot.data)
+        target.parent.mkdir(parents=True,exist_ok=True)
         fd,name = tempfile.mkstemp(prefix='.tmp_copy_',suffix='.pdf',dir=target.parent)
         temporary = Path(name)
         try:
@@ -227,6 +259,8 @@ class PdfLibrary:
                 data = read_snapshot(self.resolve_path(item['path'])).data
                 actual = inspect_pdf(data)
                 expected = item.get('capabilities', {})
+                if 'editable_fields' not in expected:
+                    actual.pop('editable_fields')
                 if item['kind']=='character':
                     actual.pop('sha256',None)
                     expected = {k:v for k,v in expected.items() if k!='sha256'}
@@ -271,7 +305,7 @@ def main() -> int:
         else:result = library.check()
         print(json.dumps(result,ensure_ascii=False,indent=2))
         return 1 if isinstance(result,dict) and result.get('errors') else 0
-    except (ValueError,OSError,fitz.FileDataError) as exc:
+    except (ValueError,OSError,pymupdf.FileDataError) as exc:
         parser.exit(1,str(exc)+'\n')
 
 

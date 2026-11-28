@@ -6,7 +6,7 @@ PDF хранит значения в видимых полях страницы 
 
 ## Быстрый запуск
 
-Нужны Python 3.10+ и `uv`. Открытие браузера через `--open-browser` рассчитано на macOS с Google Chrome; на другой системе открой показанный локальный URL вручную.
+Нужны Python 3.11+ и `uv`. Открытие браузера через `--open-browser` рассчитано на macOS с Google Chrome; на другой системе открой показанный локальный URL вручную.
 
 ```bash
 git clone https://github.com/chupakobra6/ttrpg-pdf-tools.git

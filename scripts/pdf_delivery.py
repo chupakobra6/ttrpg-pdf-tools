@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-import fitz
+import pymupdf
 
 if __package__:
     from .pdf_file_state import FileConflict, file_version, publish, read_snapshot
@@ -53,7 +53,7 @@ def _validate_image_only_pdf(
     dimensions: list[tuple[float, float, float, float]],
     embedded_images: list[bytes],
 ) -> None:
-    with fitz.open(path) as document:
+    with pymupdf.open(path) as document:
         if document.is_encrypted or document.is_form_pdf:
             raise DeliveryError(f"Delivery copy is encrypted or still fillable: {path}")
         if [tuple(page.rect) for page in document] != dimensions:
@@ -104,19 +104,19 @@ def prepare_for_apple(source: Path, output_dir: Path | None = None) -> dict[str,
     page_results: list[dict[str, Any]] = []
     temporary: Path | None = None
     try:
-        with fitz.open(stream=snapshot.data, filetype="pdf") as original, fitz.open() as delivery:
+        with pymupdf.open(stream=snapshot.data, filetype="pdf") as original, pymupdf.open() as delivery:
             if original.is_encrypted or original.page_count == 0:
                 raise DeliveryError(f"Input PDF is encrypted or empty: {source}")
             dimensions = [tuple(page.rect) for page in original]
             for index, page in enumerate(original):
                 rendered = page.get_pixmap(
                     dpi=DELIVERY_DPI,
-                    colorspace=fitz.csRGB,
+                    colorspace=pymupdf.csRGB,
                     alpha=False,
                     annots=True,
                 )
                 jpeg = rendered.tobytes("jpeg", jpg_quality=JPEG_QUALITY)
-                decoded = fitz.Pixmap(jpeg)
+                decoded = pymupdf.Pixmap(jpeg)
                 if decoded.alpha or decoded.colorspace.n != 3:
                     raise DeliveryError(f"Unexpected JPEG colorspace on page {index + 1}: {source}")
                 if (decoded.width, decoded.height) != (rendered.width, rendered.height):
@@ -140,6 +140,12 @@ def prepare_for_apple(source: Path, output_dir: Path | None = None) -> dict[str,
                     stream=jpeg,
                     keep_proportion=False,
                 )
+                # The raster covers the whole page. Use its exact PDF dimensions
+                # rather than the rounded transform calculated from pixel counts.
+                content_xref, = output_page.get_contents()
+                image, = output_page.get_images()
+                transform = f"{output_page.rect.width:.8f} 0 0 {output_page.rect.height:.8f} 0 0"
+                delivery.update_stream(content_xref, f"q\n{transform} cm\n/{image[7]} Do\nQ\n".encode("ascii"))
                 delivery.xref_set_key(image_xref, "ColorSpace", "/DeviceRGB")
                 page_results.append(
                     {

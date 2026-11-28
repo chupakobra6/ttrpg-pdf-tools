@@ -3,9 +3,9 @@ name = "ttrpg-pdf-tools"
 version = "0.1.0"
 description = "Utilities for editing fillable TTRPG character sheet PDFs without breaking form state."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
-    "pymupdf>=1.27.2.2",
+    "pymupdf-lite>=2.2,<3",
 ]
 
 [project.optional-dependencies]

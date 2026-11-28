@@ -21,6 +21,7 @@ class FormProfile:
     image_fields: tuple[str, ...]
     compact_rows: tuple[re.Pattern, ...]
     equal_font_groups: dict[str, re.Pattern]
+    repair_widget_kids: bool = False
 
     def matches(self, fields: Mapping[str, str], page_text: str) -> bool:
         return set(self.required_fields).issubset(fields) and all(
@@ -62,10 +63,13 @@ def profile_from_data(data: dict) -> FormProfile:
         equal_font_groups = {name:re.compile(pattern) for name,pattern in mappings['equal_font_groups'].items()}
     except re.error as exc:
         raise ValueError(f'Некорректное регулярное выражение в профиле: {exc}') from exc
+    repair_widget_kids = data.get('repair_widget_kids', False)
+    if not isinstance(repair_widget_kids, bool):
+        raise ValueError('repair_widget_kids должен быть логическим значением')
     return FormProfile(
         data['id'], data['system'], arrays['required_fields'], arrays['text_markers'],
         mappings['text_fields'], mappings['checkbox_fields'], arrays['image_fields'],
-        compact_rows, equal_font_groups,
+        compact_rows, equal_font_groups, repair_widget_kids,
     )
 
 

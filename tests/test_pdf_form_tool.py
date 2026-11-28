@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import fitz
+import pymupdf
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -16,7 +16,7 @@ class AutosizeCliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "sheet.pdf"
-            with fitz.open() as document:
+            with pymupdf.open() as document:
                 page = document.new_page()
                 page.insert_text((30, 30), "TTRPG reference")
                 document.save(source)
@@ -29,7 +29,7 @@ class AutosizeCliTests(unittest.TestCase):
             )
             self.assertIn("0 fields updated", result.stdout)
             self.assertEqual(source.read_bytes(), original)
-            with fitz.open(output_dir / source.name) as output:
+            with pymupdf.open(output_dir / source.name) as output:
                 self.assertEqual(output.page_count, 1)
                 self.assertIn("TTRPG reference", output[0].get_text())
 

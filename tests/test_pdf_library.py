@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 import urllib.parse
 
-import fitz
+import pymupdf
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -90,7 +90,7 @@ class PdfLibraryTests(unittest.TestCase):
                 (data,'sheet.pdf',{**profile_data(),'compact_rows':['[']}),
             ]
             for content, filename, profile in cases:
-                with self.subTest(filename=filename,profile=profile), self.assertRaises((ValueError,fitz.FileDataError)):
+                with self.subTest(filename=filename,profile=profile), self.assertRaises((ValueError,pymupdf.FileDataError)):
                     library.add(content,filename,'example-game','Invalid',profile_data=profile)
             self.assertFalse(library.local_catalog.exists())
             self.assertFalse(list((root/'templates/local').rglob('*.pdf')))
@@ -123,6 +123,23 @@ class PdfLibraryTests(unittest.TestCase):
             self.assertEqual(len(set(copies)),1)
             self.assertEqual(library.check()['errors'],[])
             self.assertEqual(copies[0].read_bytes(),data)
+
+    def test_copy_checks_current_pdf_even_when_catalogue_has_editable_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            library, data = fixture(root)
+            item = library.add(data, 'sheet.pdf', 'example-game', 'Sheet')
+            self.assertGreater(item['capabilities']['editable_fields'], 0)
+            self.assertTrue(library.offers_working_copy(item))
+            path = library.resolve_path(item['path'])
+            with pymupdf.open() as document:
+                document.new_page()
+                path.write_bytes(document.tobytes())
+            with self.assertRaisesRegex(ValueError, 'доступен для просмотра'):
+                library.create_working_copy(item['id'])
+            self.assertFalse((root / 'templates/local/characters').exists())
+            item['capabilities'].pop('editable_fields')
+            self.assertFalse(library.offers_working_copy(item))
 
     def test_failed_catalog_write_rolls_back_pdf_and_new_profile(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -179,15 +196,15 @@ class PdfLibraryTests(unittest.TestCase):
             root = Path(tmp)
             library, data = fixture(root)
             pdf = root/'readonly.pdf'
-            with fitz.open(stream=data,filetype='pdf') as doc:
+            with pymupdf.open(stream=data,filetype='pdf') as doc:
                 page = doc[0]
-                locked = fitz.Widget()
+                locked = pymupdf.Widget()
                 locked.field_name = 'Locked'
-                locked.field_type = fitz.PDF_WIDGET_TYPE_TEXT
-                locked.field_flags = fitz.PDF_FIELD_IS_READ_ONLY
+                locked.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+                locked.field_flags = pymupdf.PDF_FIELD_IS_READ_ONLY
                 locked.field_value = 'Keep original'
                 locked.text_fontsize = 8
-                locked.rect = fitz.Rect(20,120,180,150)
+                locked.rect = pymupdf.Rect(20,120,180,150)
                 page.add_widget(locked)
                 doc.save(pdf)
             editor = PdfFormEditor(pdf)
@@ -198,7 +215,7 @@ class PdfLibraryTests(unittest.TestCase):
             editor.set_text('Name','Writable')
             editor.autosize_text_fields('all')
             editor.save()
-            with fitz.open(pdf) as doc:
+            with pymupdf.open(pdf) as doc:
                 fields = {w.field_name:(w.field_value,w.text_fontsize) for w in doc[0].widgets()}
                 self.assertEqual(fields['Locked'],('Keep original',8))
                 self.assertEqual(fields['Name'][0],'Writable')
@@ -210,6 +227,60 @@ class LibraryHttpTests(unittest.TestCase):
     _request = web_tests.PdfFormWebEditorTests._request
     _multipart_body = web_tests.PdfFormWebEditorTests._multipart_body
     _form_tokens = web_tests.PdfFormWebEditorTests._form_tokens
+
+    def test_view_only_pdf_never_enters_copy_or_save_flow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            library, fillable = fixture(root)
+            state = AppState(None, root / 'templates/local', 'filled', 1.0, library_root=root)
+            server, _ = self._start_server(state)
+            for title, field_type in (('Print source', None), ('Read-only field', pymupdf.PDF_WIDGET_TYPE_TEXT),
+                                      ('List only', pymupdf.PDF_WIDGET_TYPE_LISTBOX), ('Reference', 'reference')):
+                with self.subTest(title=title):
+                    kind = 'reference' if field_type == 'reference' else 'template'
+                    if kind == 'reference':
+                        data = fillable
+                    else:
+                        with pymupdf.open() as document:
+                            page = document.new_page()
+                            page.insert_text((25, 45), title)
+                            if field_type is not None:
+                                widget = pymupdf.Widget()
+                                widget.field_name = 'sample'
+                                widget.field_type = field_type
+                                widget.rect = pymupdf.Rect(20, 70, 120, 110)
+                                widget.field_value = 'Existing'
+                                if field_type == pymupdf.PDF_WIDGET_TYPE_TEXT:
+                                    widget.field_flags = pymupdf.PDF_FIELD_IS_READ_ONLY
+                                else:
+                                    widget.choice_values = ['Existing', 'Alternative']
+                                page.add_widget(widget)
+                            data = document.tobytes()
+                    item = library.add(data, 'sheet.pdf', 'example-game', title, kind)
+                    identifier = item['id']
+                    status, _, html = self._request(server, 'GET', '/library?' + urllib.parse.urlencode({'q': title}))
+                    self.assertEqual(status, 200)
+                    self.assertNotIn(b'action="/library/create"', html)
+                    self.assertIn(f'/library/pdf?id={identifier}'.encode(), html)
+                    self.assertEqual(self._request(server, 'GET', f'/library/pdf?id={identifier}')[2], data)
+                    create = urllib.parse.urlencode({'session': state.session_id, 'id': identifier, 'copy_id': 'a' * 32})
+                    status, _, _ = self._request(server, 'POST', '/library/create', create,
+                                                  {'Content-Type': 'application/x-www-form-urlencoded'})
+                    self.assertEqual(status, 400)
+                    self.assertFalse((root / 'templates/local/characters').exists())
+                    if kind != 'template':
+                        continue
+                    source = library.resolve_path(item['path'])
+                    switch = urllib.parse.urlencode({'path': str(source.relative_to(state.picker_root))})
+                    self.assertEqual(self._request(server, 'GET', '/switch-pdf?' + switch)[0], 303)
+                    status, _, html = self._request(server, 'GET', '/')
+                    self.assertEqual(status, 200)
+                    self.assertIn('PDF открыт для просмотра'.encode(), html)
+                    self.assertNotIn('Сохранить PDF'.encode(), html)
+                    self.assertEqual(self._request(server, 'GET', '/page/0.png')[0], 200)
+                    body, mime = self._multipart_body(self._form_tokens(server), {})
+                    self.assertEqual(self._request(server, 'POST', '/save', body, {'Content-Type': mime})[0], 409)
+                    self.assertEqual(source.read_bytes(), data)
 
     def test_start_upload_preview_copy_edit_and_restart(self):
         with tempfile.TemporaryDirectory() as tmp:

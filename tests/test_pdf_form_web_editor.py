@@ -14,7 +14,7 @@ import urllib.parse
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-import fitz
+import pymupdf
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,19 +32,19 @@ class PdfFormWebEditorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             pdf_path = root / "other-system.pdf"
-            with fitz.open() as document:
+            with pymupdf.open() as document:
                 page = document.new_page()
-                choice = fitz.Widget()
+                choice = pymupdf.Widget()
                 choice.field_name = "background"
-                choice.field_type = fitz.PDF_WIDGET_TYPE_LISTBOX
+                choice.field_type = pymupdf.PDF_WIDGET_TYPE_LISTBOX
                 choice.choice_values = ["Scholar", "Traveler"]
                 choice.field_value = "Scholar"
-                choice.rect = fitz.Rect(20, 20, 150, 40)
+                choice.rect = pymupdf.Rect(20, 20, 150, 40)
                 page.add_widget(choice)
-                text = fitz.Widget()
+                text = pymupdf.Widget()
                 text.field_name = "name"
-                text.field_type = fitz.PDF_WIDGET_TYPE_TEXT
-                text.rect = fitz.Rect(20, 60, 150, 80)
+                text.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+                text.rect = pymupdf.Rect(20, 60, 150, 80)
                 page.add_widget(text)
                 document.save(pdf_path)
             server, _ = self._start_server(AppState(pdf_path, root, "filled", 1.0))
@@ -56,7 +56,7 @@ class PdfFormWebEditorTests(unittest.TestCase):
             )
             status, _, _ = self._request(server, "POST", "/save", body, {"Content-Type": content_type})
             self.assertEqual(status, 303)
-            with fitz.open(pdf_path) as saved:
+            with pymupdf.open(pdf_path) as saved:
                 values = {widget.field_name: widget.field_value for widget in saved[0].widgets()}
                 self.assertEqual(values, {"background": "Scholar", "name": "New character"})
 
@@ -64,14 +64,14 @@ class PdfFormWebEditorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             pdf_path = root / "armour.pdf"
-            with fitz.open() as document:
+            with pymupdf.open() as document:
                 page = document.new_page()
-                choice = fitz.Widget()
+                choice = pymupdf.Widget()
                 choice.field_name = "armour.head"
-                choice.field_type = fitz.PDF_WIDGET_TYPE_COMBOBOX
+                choice.field_type = pymupdf.PDF_WIDGET_TYPE_COMBOBOX
                 choice.choice_values = ["Обычная", "Панцирь — тяжёлый"]
                 choice.field_value = "Обычная"
-                choice.rect = fitz.Rect(20, 20, 250, 45)
+                choice.rect = pymupdf.Rect(20, 20, 250, 45)
                 page.add_widget(choice)
                 document.save(pdf_path)
             server, _ = self._start_server(AppState(pdf_path, root, "filled", 1.0))
@@ -85,7 +85,7 @@ class PdfFormWebEditorTests(unittest.TestCase):
                 )
                 status, _, payload = self._request(server, "POST", "/save", body, {"Content-Type": content_type})
                 self.assertEqual(status, expected_status)
-                with fitz.open(pdf_path) as saved:
+                with pymupdf.open(pdf_path) as saved:
                     page = saved[0]
                     self.assertEqual(next(page.widgets()).field_value, "Панцирь — тяжёлый")
                     self.assertIn("Панцирь", page.get_text())
@@ -117,10 +117,14 @@ class PdfFormWebEditorTests(unittest.TestCase):
             r'name="(expected_[^"]+)" value="([^"]*)"', payload.decode())}
 
     def _make_pdf(self, path: Path) -> None:
-        doc = fitz.open()
-        doc.new_page()
-        doc.save(path)
-        doc.close()
+        with pymupdf.open() as doc:
+            page = doc.new_page()
+            widget = pymupdf.Widget()
+            widget.field_name = "Name"
+            widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+            widget.rect = pymupdf.Rect(20, 20, 150, 45)
+            page.add_widget(widget)
+            doc.save(path)
 
     def _start_server(self, state: AppState) -> tuple[ThreadingHTTPServer, threading.Thread]:
         server = ThreadingHTTPServer(("127.0.0.1", 0), build_handler(state))
@@ -181,10 +185,10 @@ class PdfFormWebEditorTests(unittest.TestCase):
         return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
     def _render_page_png(self, pdf_path: Path, page_number: int) -> bytes:
-        doc = fitz.open(pdf_path)
+        doc = pymupdf.open(pdf_path)
         try:
             page = doc.load_page(page_number)
-            return page.get_pixmap(matrix=fitz.Matrix(1.2, 1.2), alpha=False).tobytes("png")
+            return page.get_pixmap(matrix=pymupdf.Matrix(1.2, 1.2), alpha=False).tobytes("png")
         finally:
             doc.close()
 
@@ -354,7 +358,7 @@ class PdfFormWebEditorTests(unittest.TestCase):
                 server, _ = self._start_server(state)
                 tokens = self._form_tokens(server)
                 if conflict == "external":
-                    with fitz.open(pdf) as doc:
+                    with pymupdf.open(pdf) as doc:
                         doc[0].insert_text((30, 30), "External edit")
                         doc.saveIncr()
                 elif conflict == "replace":

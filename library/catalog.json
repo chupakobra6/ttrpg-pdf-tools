@@ -36,7 +36,8 @@
           "Button": 4
         },
         "readonly_fields": 0,
-        "sha256": "be016159cff8335133096e6cb4ee7300a137bb73eced56d2183de210c85bda7f"
+        "sha256": "be016159cff8335133096e6cb4ee7300a137bb73eced56d2183de210c85bda7f",
+        "editable_fields": 334
       }
     },
     {
@@ -55,7 +56,8 @@
           "CheckBox": 151
         },
         "readonly_fields": 0,
-        "sha256": "d3e1d5bd304939f98db440bb136adffad7448e89cf9269c90ea9c5bd15b92223"
+        "sha256": "d3e1d5bd304939f98db440bb136adffad7448e89cf9269c90ea9c5bd15b92223",
+        "editable_fields": 400
       }
     },
     {
@@ -72,7 +74,8 @@
         "pages": 117,
         "fields": {},
         "readonly_fields": 0,
-        "sha256": "ab07b373a704e2e4807c4d60cc4e740c53fb63a77925b1f471a73453263e11d9"
+        "sha256": "ab07b373a704e2e4807c4d60cc4e740c53fb63a77925b1f471a73453263e11d9",
+        "editable_fields": 0
       }
     },
     {
@@ -88,7 +91,8 @@
         "pages": 7,
         "fields": {},
         "readonly_fields": 0,
-        "sha256": "f0b349cdf9acfa53d2453aff91912cbdc51fa3880dbfb6dba3d33c72d6aeaee8"
+        "sha256": "f0b349cdf9acfa53d2453aff91912cbdc51fa3880dbfb6dba3d33c72d6aeaee8",
+        "editable_fields": 0
       }
     },
     {
@@ -104,7 +108,8 @@
         "pages": 4,
         "fields": {},
         "readonly_fields": 0,
-        "sha256": "7f741094259e5dd6714b18a0d9cacd7ed3ef0beac46b05c23664995d98750e31"
+        "sha256": "7f741094259e5dd6714b18a0d9cacd7ed3ef0beac46b05c23664995d98750e31",
+        "editable_fields": 0
       }
     },
     {
@@ -124,7 +129,8 @@
           "Button": 2
         },
         "readonly_fields": 0,
-        "sha256": "4c948c32f7388f0413b0cb79b57e802727bf1391a5102cf042b116e3b28cd65f"
+        "sha256": "4c948c32f7388f0413b0cb79b57e802727bf1391a5102cf042b116e3b28cd65f",
+        "editable_fields": 488
       }
     },
     {
@@ -140,7 +146,8 @@
         "pages": 2,
         "fields": {},
         "readonly_fields": 0,
-        "sha256": "004a15436152f8cb6776416dce88a5d4024c67acf2c73f78cbd14f705ad31176"
+        "sha256": "004a15436152f8cb6776416dce88a5d4024c67acf2c73f78cbd14f705ad31176",
+        "editable_fields": 0
       }
     },
     {
@@ -156,7 +163,8 @@
         "pages": 3,
         "fields": {},
         "readonly_fields": 0,
-        "sha256": "6eeee2a42d7ddc296c3d6afbdee3b56e74b66536c1e47a4984be1c3f0ba42e42"
+        "sha256": "6eeee2a42d7ddc296c3d6afbdee3b56e74b66536c1e47a4984be1c3f0ba42e42",
+        "editable_fields": 0
       }
     },
     {
@@ -172,7 +180,8 @@
         "pages": 7,
         "fields": {},
         "readonly_fields": 0,
-        "sha256": "6db88376d1c9a8b291ccdc9ec66019a7a1a1d063a3030baab876b3d8b48c1188"
+        "sha256": "6db88376d1c9a8b291ccdc9ec66019a7a1a1d063a3030baab876b3d8b48c1188",
+        "editable_fields": 0
       }
     },
     {
@@ -188,7 +197,8 @@
         "pages": 2,
         "fields": {},
         "readonly_fields": 0,
-        "sha256": "1c6343fe75525108fc6456188f55ad4b225664db14ebdf9128fbf7b82625f0c5"
+        "sha256": "1c6343fe75525108fc6456188f55ad4b225664db14ebdf9128fbf7b82625f0c5",
+        "editable_fields": 0
       }
     },
     {
@@ -204,7 +214,8 @@
         "pages": 15,
         "fields": {},
         "readonly_fields": 0,
-        "sha256": "2b095f3e7d75b732feace38abd25de8f13d48717d240dc43ca3c7596f4fb212d"
+        "sha256": "2b095f3e7d75b732feace38abd25de8f13d48717d240dc43ca3c7596f4fb212d",
+        "editable_fields": 0
       }
     },
     {
@@ -222,7 +233,8 @@
           "Text": 135
         },
         "readonly_fields": 0,
-        "sha256": "e6713bfd1a7910fd0a415c71fe8134bc7b077ab125dea35c7ec8e847497df1d8"
+        "sha256": "e6713bfd1a7910fd0a415c71fe8134bc7b077ab125dea35c7ec8e847497df1d8",
+        "editable_fields": 135
       }
     }
   ]

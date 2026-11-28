@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import RLock
 
-import fitz
+import pymupdf
 
 if __package__:
     from .pdf_form_editor import FieldInfo, FileConflict, PdfFormEditor, RAW_FIELD_PREFIX
@@ -450,7 +450,7 @@ def html_page(title: str, body: str) -> bytes:
 
 
 def get_page_specs(pdf_path: Path) -> list[PageSpec]:
-    doc = fitz.open(pdf_path)
+    doc = pymupdf.open(pdf_path)
     try:
         return [
             PageSpec(page_number=page.number, width=page.rect.width, height=page.rect.height)
@@ -676,6 +676,13 @@ def render_index(
         )
 
     status_html = f'<div class="status">{html.escape(message)}</div>' if message else ""
+    save_available = bool(fields or image_field_names)
+    save_button = '<button type="submit">Сохранить PDF</button>' if save_available else ""
+    hint = (
+        'Редактируй доступные поля поверх страницы и нажми «Сохранить PDF». '
+        'Изображения загружаются через панель сверху, если шаблон содержит поле изображения.'
+        if save_available else 'PDF открыт для просмотра.'
+    )
     image_controls = ""
     if image_field_names:
         options = "".join(
@@ -712,12 +719,12 @@ def render_index(
             <a class="btn secondary" href="/library">Библиотека НРИ</a>
             <a class="btn secondary" href="/choose-pdf">Сменить PDF</a>
             <a class="btn secondary" href="/open-pdf">Открыть PDF</a>
-            <button type="submit">Сохранить PDF</button>
+            {save_button}
           </div>
         </div>
         {status_html}
         <div class="hintbar">
-          Редактируй текст, флажки и варианты в списках поверх страницы и нажми «Сохранить PDF». Изображения загружаются через панель сверху, если шаблон содержит поле изображения. Печатный фон и остальные типы полей доступны для просмотра.
+          {hint}
         </div>
         <div class="pages">
           {''.join(page_blocks)}
@@ -737,10 +744,10 @@ def render_index(
 
 
 def render_page_png(pdf_path: Path, page_number: int, scale: float) -> bytes:
-    doc = fitz.open(pdf_path)
+    doc = pymupdf.open(pdf_path)
     try:
         page = doc[page_number]
-        pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
         return pix.tobytes("png")
     finally:
         doc.close()
@@ -853,10 +860,12 @@ def build_handler(state: AppState):
                     if form.getfirst("expected_file_version") != editor.source_version:
                         raise FileConflict("PDF изменён вне этой формы. Откройте свежую версию и сравните правки.")
                     started = time.time()
-                    fields = editor.list_fields()
-                    text_names = sorted({field.name for field in fields if field.field_type == "Text" and not field.readonly})
-                    checkbox_names = sorted({field.name for field in fields if field.field_type == "CheckBox" and not field.readonly})
-                    choice_names = sorted({field.name for field in fields if field.field_type == "ComboBox" and not field.readonly})
+                    fields = editor.editable_field_types()
+                    if not fields:
+                        raise FileConflict("Этот PDF доступен для просмотра. Редактируемых полей нет.")
+                    text_names = sorted(name for name, field_type in fields.items() if field_type == "Text")
+                    checkbox_names = sorted(name for name, field_type in fields.items() if field_type == "CheckBox")
+                    choice_names = sorted(name for name, field_type in fields.items() if field_type == "ComboBox")
                     image_field_name = form.getfirst("image_field_name") or None
                     portrait_bytes = form.files.get("portrait_image", b"")
                     print(
@@ -949,10 +958,10 @@ def build_handler(state: AppState):
                     if path == "/library/pdf":
                         self._respond(snapshot.data, "application/pdf")
                     else:
-                        with fitz.open(stream=snapshot.data,filetype="pdf") as doc:
+                        with pymupdf.open(stream=snapshot.data,filetype="pdf") as doc:
                             page = doc[0]
                             scale = min(300/page.rect.width, 300/page.rect.height)
-                            content = page.get_pixmap(matrix=fitz.Matrix(scale,scale),alpha=False).tobytes("png")
+                            content = page.get_pixmap(matrix=pymupdf.Matrix(scale,scale),alpha=False).tobytes("png")
                         self._respond(content, "image/png")
                 else:
                     self.send_error(HTTPStatus.NOT_FOUND)
@@ -1000,8 +1009,9 @@ def build_handler(state: AppState):
                 try:
                     pages = [PageSpec(i, page.rect.width, page.rect.height)
                              for i, page in enumerate(editor.doc)]
+                    editable = editor.editable_field_types()
                     content = render_index(
-                        pdf_path, state.picker_root, pages, editor.list_fields(),
+                        pdf_path, state.picker_root, pages, [field for field in editor.list_fields() if field.name in editable],
                         editor.button_field_names(), editor.default_image_field_name(),
                         state.last_message, state.scale, state.document_revision,
                         editor.source_version, state.session_id,

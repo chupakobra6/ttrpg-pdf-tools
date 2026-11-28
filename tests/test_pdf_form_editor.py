@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import fitz
+import pymupdf
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,6 +13,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.pdf_form_editor import (  # noqa: E402
+    FIELD_REF_PATTERN,
     PdfFormEditor,
     normalize_text,
 )
@@ -27,15 +28,40 @@ class NormalizeTextTests(unittest.TestCase):
 
 
 class GenericTtrpgFormTests(unittest.TestCase):
+    def test_remaster_updates_visible_widgets_and_canonical_parent(self) -> None:
+        template = ROOT / "templates/pathfinder-2e/RM_CharacterSheet_Fillable.pdf"
+        original = template.read_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "pathfinder.pdf"
+            target.write_bytes(original)
+            editor = PdfFormEditor(target)
+            try:
+                self.assertEqual(editor.template_profile, "pathfinder-2e-remaster-ru")
+                editor.set_text("raw:att_cha", "15")
+                editor.autosize_text_fields()
+                editor.save()
+            finally:
+                editor.close()
+            with pymupdf.open(target) as document:
+                pages = list(document)
+                widgets = [widget for page in pages for widget in page.widgets() if widget.field_name == "att_cha"]
+                self.assertEqual([widget.field_value for widget in widgets], ["15"] * 5)
+                for widget in widgets:
+                    parent = int(document.xref_get_key(widget.xref, "Parent")[1].split()[0])
+                    kids = document.xref_get_key(parent, "Kids")[1]
+                    self.assertIn(str(widget.xref), FIELD_REF_PATTERN.findall(kids))
+                    self.assertEqual(document.xref_get_key(parent, "V"), ("string", "15"))
+        self.assertEqual(template.read_bytes(), original)
+
     def test_single_digit_field_keeps_large_font_and_enforces_length(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "digits.pdf"
-            with fitz.open() as document:
+            with pymupdf.open() as document:
                 page = document.new_page()
-                widget = fitz.Widget()
+                widget = pymupdf.Widget()
                 widget.field_name = "score.tens"
-                widget.field_type = fitz.PDF_WIDGET_TYPE_TEXT
-                widget.rect = fitz.Rect(20, 30, 45, 59)
+                widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+                widget.rect = pymupdf.Rect(20, 30, 45, 59)
                 widget.text_maxlen = 1
                 widget.field_value = "2"
                 widget.text_fontsize = 30
@@ -50,7 +76,7 @@ class GenericTtrpgFormTests(unittest.TestCase):
                 editor.save()
             finally:
                 editor.close()
-            with fitz.open(source) as saved:
+            with pymupdf.open(source) as saved:
                 page = saved[0]
                 widget = next(page.widgets())
                 self.assertEqual(widget.field_value, "3")
@@ -61,13 +87,13 @@ class GenericTtrpgFormTests(unittest.TestCase):
     def test_other_system_form_roundtrips_without_dnd_skill_mapping(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "other-system.pdf"
-            with fitz.open() as document:
+            with pymupdf.open() as document:
                 page = document.new_page(width=300, height=420)
                 for name, kind, rect in (
-                    ("Performance", fitz.PDF_WIDGET_TYPE_TEXT, fitz.Rect(20, 30, 180, 55)),
-                    ("trained", fitz.PDF_WIDGET_TYPE_CHECKBOX, fitz.Rect(20, 70, 35, 85)),
+                    ("Performance", pymupdf.PDF_WIDGET_TYPE_TEXT, pymupdf.Rect(20, 30, 180, 55)),
+                    ("trained", pymupdf.PDF_WIDGET_TYPE_CHECKBOX, pymupdf.Rect(20, 70, 35, 85)),
                 ):
-                    widget = fitz.Widget()
+                    widget = pymupdf.Widget()
                     widget.field_name, widget.field_type, widget.rect = name, kind, rect
                     page.add_widget(widget)
                 document.save(source)

@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import fitz
+import pymupdf
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,14 +38,14 @@ class AppleDeliveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / "Пип - лист.pdf"
-            with fitz.open() as document:
-                first = document.new_page(width=300, height=420)
+            with pymupdf.open() as document:
+                first = document.new_page(width=603, height=774)
                 first.insert_text((24, 42), "Character sheet page one")
-                widget = fitz.Widget()
+                widget = pymupdf.Widget()
                 widget.field_name = "character_name"
-                widget.field_type = fitz.PDF_WIDGET_TYPE_TEXT
+                widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
                 widget.field_value = "Pip"
-                widget.rect = fitz.Rect(24, 60, 180, 90)
+                widget.rect = pymupdf.Rect(24, 60, 180, 90)
                 first.add_widget(widget)
                 second = document.new_page(width=420, height=300)
                 second.insert_text((24, 42), "Character sheet page two")
@@ -60,7 +60,7 @@ class AppleDeliveryTests(unittest.TestCase):
             self.assertEqual(result["forms"], 0)
             self.assertEqual(result["fonts"], 0)
             self.assertEqual(result["dpi"], DELIVERY_DPI)
-            with fitz.open(output) as delivery:
+            with pymupdf.open(output) as delivery:
                 self.assertFalse(delivery.is_form_pdf)
                 self.assertEqual(delivery.page_count, 2)
                 for page in delivery:
@@ -69,6 +69,8 @@ class AppleDeliveryTests(unittest.TestCase):
                     self.assertEqual(page.get_fonts(full=True), [])
                     self.assertEqual(page.get_text(), "")
                     self.assertEqual(len(page.get_images(full=True)), 1)
+                    image, = page.get_images()
+                    self.assertEqual(page.get_image_rects(image[0]), [page.rect])
 
     def test_export_reads_source_from_read_only_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -76,7 +78,7 @@ class AppleDeliveryTests(unittest.TestCase):
             source_dir = root / "readonly"
             source_dir.mkdir()
             source = source_dir / "sheet.pdf"
-            with fitz.open() as doc:
+            with pymupdf.open() as doc:
                 doc.new_page(width=72, height=72)
                 doc.save(source)
             source.chmod(0o444)
@@ -92,7 +94,7 @@ class AppleDeliveryTests(unittest.TestCase):
     def test_export_does_not_reclassify_publication_after_source_is_removed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "sheet.pdf"
-            with fitz.open() as doc:
+            with pymupdf.open() as doc:
                 doc.new_page(width=72, height=72)
                 doc.save(source)
             original_hash = digest(source)
@@ -110,7 +112,7 @@ class AppleDeliveryTests(unittest.TestCase):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 source = root / "sheet.pdf"
-                with fitz.open() as doc:
+                with pymupdf.open() as doc:
                     doc.new_page(width=72, height=72).insert_text((5, 20), "First")
                     doc.save(source)
                 target = Path(prepare_for_apple(source)["output"])
@@ -119,7 +121,7 @@ class AppleDeliveryTests(unittest.TestCase):
                 def interrupt(path, dimensions, images):
                     validate(path, dimensions, images)
                     if failure == "source_changed":
-                        with fitz.open(source) as doc:
+                        with pymupdf.open(source) as doc:
                             doc[0].insert_text((5, 40), "External")
                             doc.saveIncr()
                     elif failure == "source_removed":
