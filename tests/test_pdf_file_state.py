@@ -5,7 +5,6 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import unittest
 from unittest.mock import patch
 
 import pymupdf
@@ -13,6 +12,7 @@ import pymupdf
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.pdf_form_editor import FileConflict, PdfFormEditor
+from tests._pdf_test_support import IsolatedPDFTestCase
 
 
 def make_pdf(path: Path) -> None:
@@ -32,7 +32,7 @@ def make_pdf(path: Path) -> None:
         doc.save(path)
 
 
-class SnapshotSaveTests(unittest.TestCase):
+class SnapshotSaveTests(IsolatedPDFTestCase):
     def test_stale_editor_keeps_new_file_and_its_own_unsaved_input(self):
         for change in ("external", "replacement", "removed"):
             with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
@@ -81,7 +81,7 @@ except FileConflict:
 finally:
     editor.close()
 '''
-            children = [subprocess.Popen([sys.executable, "-c", script, str(path), name],
+            children = [subprocess.Popen(self.isolated_python("-c", script, str(path), name),
                 cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                 for name in ("First", "Second")]
             try:

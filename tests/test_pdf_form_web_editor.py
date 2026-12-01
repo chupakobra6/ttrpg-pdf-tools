@@ -25,9 +25,10 @@ for candidate in (ROOT, SCRIPTS):
 
 from scripts.pdf_form_editor import PdfFormEditor  # noqa: E402
 from scripts.pdf_form_web_editor import AppState, build_handler  # noqa: E402
+from tests._pdf_test_support import IsolatedPDFTestCase  # noqa: E402
 
 
-class PdfFormWebEditorTests(unittest.TestCase):
+class PdfFormWebEditorTests(IsolatedPDFTestCase):
     def test_unsupported_list_field_is_view_only_and_preserved_on_save(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

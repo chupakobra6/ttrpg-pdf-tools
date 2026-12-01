@@ -17,6 +17,7 @@ from scripts.pdf_form_editor import (  # noqa: E402
     PdfFormEditor,
     normalize_text,
 )
+from tests._pdf_test_support import IsolatedPDFTestCase  # noqa: E402
 
 
 class NormalizeTextTests(unittest.TestCase):
@@ -27,7 +28,7 @@ class NormalizeTextTests(unittest.TestCase):
         )
 
 
-class GenericTtrpgFormTests(unittest.TestCase):
+class GenericTtrpgFormTests(IsolatedPDFTestCase):
     def test_remaster_updates_visible_widgets_and_canonical_parent(self) -> None:
         template = ROOT / "templates/pathfinder-2e/RM_CharacterSheet_Fillable.pdf"
         original = template.read_bytes()

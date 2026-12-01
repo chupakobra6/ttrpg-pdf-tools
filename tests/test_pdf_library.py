@@ -20,8 +20,9 @@ from scripts.pdf_form_editor import PdfFormEditor
 from scripts.pdf_form_web_editor import AppState
 from scripts.pdf_library import PdfLibrary, inspect_pdf, write_json
 from scripts.template_profiles import detect_profile, profile_from_data
-from test_pdf_file_state import make_pdf
-import test_pdf_form_web_editor as web_tests
+from tests import test_pdf_form_web_editor as web_tests
+from tests._pdf_test_support import IsolatedPDFTestCase
+from tests.test_pdf_file_state import make_pdf
 
 
 def fixture(root: Path) -> tuple[PdfLibrary, bytes]:
@@ -39,7 +40,7 @@ def profile_data() -> dict:
             'text_fields':{'hero':'Name'},'checkbox_fields':{'prepared':'Ready'}}
 
 
-class PdfLibraryTests(unittest.TestCase):
+class PdfLibraryTests(IsolatedPDFTestCase):
     def test_import_filter_new_system_and_duplicate(self):
         with tempfile.TemporaryDirectory() as tmp:
             library, data = fixture(Path(tmp))
@@ -222,7 +223,7 @@ class PdfLibraryTests(unittest.TestCase):
             self.assertEqual(inspect_pdf(pdf.read_bytes())['readonly_fields'],1)
 
 
-class LibraryHttpTests(unittest.TestCase):
+class LibraryHttpTests(IsolatedPDFTestCase):
     _start_server = web_tests.PdfFormWebEditorTests._start_server
     _request = web_tests.PdfFormWebEditorTests._request
     _multipart_body = web_tests.PdfFormWebEditorTests._multipart_body

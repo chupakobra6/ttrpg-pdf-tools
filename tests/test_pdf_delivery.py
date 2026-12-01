@@ -27,13 +27,14 @@ from scripts.pdf_delivery import (  # noqa: E402
     prepare_for_apple,
     send_saved,
 )
+from tests._pdf_test_support import IsolatedPDFTestCase  # noqa: E402
 
 
 def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-class AppleDeliveryTests(unittest.TestCase):
+class AppleDeliveryTests(IsolatedPDFTestCase):
     def test_prepare_preserves_source_and_creates_image_only_pages(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
