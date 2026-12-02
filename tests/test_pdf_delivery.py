@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -143,6 +145,98 @@ class AppleDeliveryTests(IsolatedPDFTestCase):
                 if failure not in ("source_changed", "source_removed"):
                     self.assertEqual(source.read_bytes(), old_source)
                 self.assertFalse(list(target.parent.glob("*.tmp.pdf")))
+
+    def test_batch_refuses_shared_output_and_preserves_existing_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sources = [root / "form-one.pdf", root / "form one.pdf"]
+            output = root / "iphone-ipad"
+            output.mkdir()
+            existing = output / delivery_filename(sources[0])
+            existing.write_bytes(b"existing delivery")
+            for source in sources:
+                self._write_sheet(source)
+            source_hashes = [digest(source) for source in sources]
+
+            status, stdout, stderr = self._run_batch(sources, output)
+            self.assertEqual(status, 2)
+            self.assertEqual(stdout, "")
+            self.assertIn("Conflicting delivery path", stderr)
+            self.assertEqual([digest(source) for source in sources], source_hashes)
+            self.assertEqual(existing.read_bytes(), b"existing delivery")
+            self.assertEqual(list(output.iterdir()), [existing])
+
+    def test_batch_refuses_any_output_that_is_another_input(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = root / "sheet.pdf"
+            second = root / delivery_filename(first)
+            for source in (first, second):
+                self._write_sheet(source)
+            before = {path.name: digest(path) for path in (first, second)}
+
+            status, stdout, stderr = self._run_batch([first, second], root)
+            self.assertEqual(status, 2)
+            self.assertEqual(stdout, "")
+            self.assertIn("Input PDF", stderr)
+            self.assertEqual({path.name: digest(path) for path in root.iterdir()}, before)
+
+    def test_batch_uses_destination_case_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            left, right = root / "one" / "Form.pdf", root / "two" / "form.pdf"
+            for source in (left, right):
+                source.parent.mkdir()
+                self._write_sheet(source)
+            sentinel = root / "check-case"
+            sentinel.touch()
+            output = root / "release"
+            status, stdout, stderr = self._run_batch([left, right], output)
+            if (root / "CHECK-CASE").exists():
+                self.assertEqual(status, 2)
+                self.assertEqual(stdout, "")
+                self.assertIn("Conflicting delivery path", stderr)
+                self.assertFalse(output.exists())
+            else:
+                self.assertEqual(status, 0)
+                self.assertEqual(len(list(output.glob("*.pdf"))), 2)
+            self.assertFalse(list(root.glob(".delivery-plan-*")))
+
+    def test_batch_keeps_copies_in_distinct_default_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sources = [root / "one" / "form-one.pdf", root / "two" / "form one.pdf"]
+            for source in sources:
+                source.parent.mkdir()
+                self._write_sheet(source)
+            status, stdout, _ = self._run_batch(sources)
+            self.assertEqual(status, 0)
+            outputs = [json.loads(line) for line in stdout.splitlines()]
+            self.assertEqual(len(outputs), 2)
+            self.assertNotEqual(outputs[0]["output"], outputs[1]["output"])
+            for source, output in zip(sources, outputs, strict=True):
+                target = Path(output["output"])
+                self.assertEqual(target.parent, source.resolve().parent / "iphone-ipad")
+                self.assertEqual(digest(target), output["output_sha256"])
+
+    @staticmethod
+    def _run_batch(sources: list[Path], output: Path | None = None) -> tuple[int, str, str]:
+        argv = ["pdf_delivery.py", *map(str, sources)]
+        if output is not None:
+            argv.extend(["--out-dir", str(output)])
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(sys, "argv", argv), redirect_stdout(stdout), redirect_stderr(stderr):
+            try:
+                status = delivery_module.main()
+            except SystemExit as error:
+                status = error.code
+        return status, stdout.getvalue(), stderr.getvalue()
+
+    @staticmethod
+    def _write_sheet(path: Path) -> None:
+        with pymupdf.open() as document:
+            document.new_page(width=72, height=72).insert_text((5, 20), path.name)
+            document.save(path)
 
     def test_delivery_filename_is_telegram_safe_and_stable(self) -> None:
         self.assertEqual(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -87,15 +88,65 @@ def _validate_image_only_pdf(
                 raise DeliveryError(f"Page image does not cover page {index + 1}: {path}")
 
 
-def prepare_for_apple(source: Path, output_dir: Path | None = None) -> dict[str, Any]:
+def _delivery_paths(source: Path, output_dir: Path | None) -> tuple[Path, Path]:
     source = source.resolve()
     if not source.is_file() or source.suffix.lower() != ".pdf":
         raise DeliveryError(f"Input is not a PDF file: {source}")
-    target_dir = (output_dir.resolve() if output_dir else source.parent / "iphone-ipad")
+    target_dir = output_dir.resolve() if output_dir else source.parent / "iphone-ipad"
+    return source, target_dir / delivery_filename(source)
+
+
+def _directory_key(directory: Path) -> tuple[int, int]:
+    info = directory.stat()
+    return info.st_dev, info.st_ino
+
+
+def _check_delivery_paths(inputs: list[Path], deliveries: list[tuple[Path, Path]]) -> None:
+    protected: dict[tuple[int, int], dict[str, Path]] = {}
+    for original, (source, _) in zip(inputs, deliveries, strict=True):
+        for entry in (source, original.parent.resolve() / original.name):
+            protected.setdefault(_directory_key(entry.parent), {})[entry.name] = entry
+
+    # Compare entries on the destination filesystem. On APFS, different
+    # spellings can name the same file before either spelling exists.
+    with ExitStack() as cleanup:
+        mirrors: dict[tuple[int, int], Path] = {}
+        for source, target in deliveries:
+            canonical = target.parent.resolve() / target.name
+            anchor = next(parent for parent in canonical.parents if parent.exists())
+            if not anchor.is_dir():
+                raise DeliveryError(f"Output directory is not a directory: {anchor}")
+            key = _directory_key(anchor)
+            if key not in mirrors:
+                mirror = Path(cleanup.enter_context(tempfile.TemporaryDirectory(
+                    prefix=".delivery-plan-", dir=anchor,
+                )))
+                for name, entry in protected.get(key, {}).items():
+                    (mirror / name).write_text(f"Input PDF: {entry}", encoding="utf-8")
+                mirrors[key] = mirror
+
+            marker = mirrors[key] / canonical.relative_to(anchor)
+            try:
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                with marker.open("x", encoding="utf-8") as file:
+                    file.write(f"Output for: {source}")
+            except FileExistsError as error:
+                prior = marker.read_text(encoding="utf-8") if marker.is_file() else str(target.parent)
+                raise DeliveryError(
+                    f"Conflicting delivery path: {target}. {prior}. "
+                    "Choose distinct input names or output directories."
+                ) from error
+
+
+def prepare_for_apple(source: Path, output_dir: Path | None = None) -> dict[str, Any]:
+    paths = _delivery_paths(source, output_dir)
+    _check_delivery_paths([source], [paths])
+    return _prepare_delivery(*paths)
+
+
+def _prepare_delivery(source: Path, target: Path) -> dict[str, Any]:
+    target_dir = target.parent
     target_dir.mkdir(parents=True, exist_ok=True)
-    target = target_dir / delivery_filename(source)
-    if target == source:
-        raise DeliveryError("Delivery output must not overwrite the editable source PDF")
 
     snapshot = read_snapshot(source)
     source_hash = hashlib.sha256(snapshot.data).hexdigest()
@@ -294,8 +345,14 @@ def main() -> int:
     if args.caption and len(args.input_pdf) != 1:
         parser.error("--caption can be used only with one input PDF")
 
-    for source in args.input_pdf:
-        result = prepare_for_apple(source, args.out_dir)
+    try:
+        deliveries = [_delivery_paths(source, args.out_dir) for source in args.input_pdf]
+        _check_delivery_paths(args.input_pdf, deliveries)
+    except DeliveryError as error:
+        parser.error(str(error))
+
+    for source, target in deliveries:
+        result = _prepare_delivery(source, target)
         if args.send_saved:
             output = Path(result["output"])
             payload = send_saved(output, args.caption or default_caption(output))
