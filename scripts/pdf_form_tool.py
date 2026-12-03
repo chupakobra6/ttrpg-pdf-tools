@@ -53,7 +53,12 @@ def pdf_files_in_dir(directory: Path) -> list[Path]:
 def build_output_path(input_pdf: Path, output_dir: Path | None) -> Path | None:
     if output_dir is None:
         return None
-    return output_dir / input_pdf.name
+    target = output_dir / input_pdf.name
+    if target.is_symlink():
+        raise ValueError(f"The output PDF must not be a symbolic link: {target}")
+    if target.resolve() == input_pdf.resolve():
+        raise ValueError(f"--out-dir must differ from the source PDF's directory: {input_pdf}")
+    return target
 
 
 def watch_saves(
@@ -151,6 +156,8 @@ def main() -> int:
         if not watch_dir.exists() or not watch_dir.is_dir():
             parser.error(f"Watch directory does not exist: {watch_dir}")
         output_dir = args.out_dir or (watch_dir / ".autosized")
+        if output_dir.resolve() == watch_dir.resolve():
+            parser.error("--out-dir must differ from the watched directory")
         output_dir.mkdir(parents=True, exist_ok=True)
         return watch_saves(watch_dir, lambda: pdf_files_in_dir(watch_dir), args.autosize, args.watch_interval, output_dir)
 
@@ -158,14 +165,18 @@ def main() -> int:
         parser.error("INPUT_PDF is required unless --watch-dir is used.")
 
     input_pdf = args.input_pdf
+    try:
+        output_pdf = build_output_path(input_pdf, args.out_dir)
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.watch:
         if file_signature(input_pdf) is None:
             parser.error(f"Input PDF does not exist: {input_pdf}")
         return watch_saves(input_pdf, lambda: [input_pdf], args.autosize, args.watch_interval, args.out_dir)
 
-    updated = run_once(input_pdf, args.autosize, args.out_dir / input_pdf.name if args.out_dir else None)
-    if args.out_dir:
-        print(f"Autosized {input_pdf.name}: {updated} fields updated. Output: {args.out_dir / input_pdf.name}")
+    updated = run_once(input_pdf, args.autosize, output_pdf)
+    if output_pdf is not None:
+        print(f"Autosized {input_pdf.name}: {updated} fields updated. Output: {output_pdf}")
     else:
         print(f"Autosized {input_pdf.name}: {updated} fields updated.")
     return 0

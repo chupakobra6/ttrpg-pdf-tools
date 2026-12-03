@@ -18,6 +18,38 @@ from scripts.pdf_form_tool import wait_until_file_stable, watch_saves
 
 
 class AutosizeCliTests(IsolatedPDFTestCase):
+    def test_explicit_output_directory_cannot_overwrite_source(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "sheet.pdf"
+            with pymupdf.open() as document:
+                document.new_page()
+                document.save(source)
+            original = source.read_bytes()
+            alias = root / "alias"
+            alias.symlink_to(root, target_is_directory=True)
+            script = str(ROOT / "scripts" / "pdf_form_tool.py")
+            for args in ([str(source)], ["--watch", str(source)], ["--watch-dir", str(root)]):
+                with self.subTest(args=args):
+                    result = subprocess.run(
+                        self.isolated_python(script, *args, "--out-dir", str(alias)),
+                        capture_output=True, text=True, timeout=3,
+                    )
+                    self.assertEqual(result.returncode, 2, result)
+                    self.assertIn("must differ", result.stderr)
+                    self.assertEqual(source.read_bytes(), original)
+
+            copies = root / "copies"
+            copies.mkdir()
+            (copies / source.name).symlink_to(source)
+            result = subprocess.run(
+                self.isolated_python(script, str(source), "--out-dir", str(copies)),
+                capture_output=True, text=True, timeout=3,
+            )
+            self.assertEqual(result.returncode, 2, result)
+            self.assertIn("symbolic link", result.stderr)
+            self.assertEqual(source.read_bytes(), original)
+
     def test_removed_source_does_not_stop_directory_watch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
