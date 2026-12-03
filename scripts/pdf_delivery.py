@@ -351,10 +351,17 @@ def main() -> int:
     except DeliveryError as error:
         parser.error(str(error))
 
-    for source, target in deliveries:
-        result = _prepare_delivery(source, target)
+    results = (_prepare_delivery(source, target) for source, target in deliveries)
+    # Complete local validation before starting a batch with external effects.
+    prepared = list(results) if args.send_saved else results
+    for result in prepared:
         if args.send_saved:
+            source = Path(result["source"])
             output = Path(result["output"])
+            if sha256(source) != result["source_sha256"]:
+                raise DeliveryError(f"Source PDF changed before sending: {source}")
+            if sha256(output) != result["output_sha256"]:
+                raise DeliveryError(f"Delivery PDF changed before sending: {output}")
             payload = send_saved(output, args.caption or default_caption(output))
             result["telegram"] = {
                 "verified": payload["verified"],
@@ -363,7 +370,7 @@ def main() -> int:
                 "mime_type": payload["message"]["attachments"][0]["mime_type"],
                 "size": payload["message"]["attachments"][0]["size"],
             }
-        print(json.dumps(result, ensure_ascii=False))
+        print(json.dumps(result, ensure_ascii=False), flush=True)
     return 0
 
 

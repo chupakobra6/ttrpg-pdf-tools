@@ -219,6 +219,43 @@ class AppleDeliveryTests(IsolatedPDFTestCase):
                 self.assertEqual(target.parent, source.resolve().parent / "iphone-ipad")
                 self.assertEqual(digest(target), output["output_sha256"])
 
+    def test_batch_prepares_all_pdfs_before_sending(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first, second = root / "first.pdf", root / "second.pdf"
+            self._write_sheet(first)
+            second.write_bytes(b"not a PDF")
+            with patch.object(sys, "argv", ["pdf_delivery.py", str(first), str(second), "--send-saved"]), \
+                    patch.object(delivery_module, "send_saved") as send:
+                with self.assertRaises(pymupdf.FileDataError):
+                    delivery_module.main()
+            send.assert_not_called()
+            self.assertTrue((root / "iphone-ipad" / delivery_filename(first)).is_file())
+
+    def test_batch_does_not_send_a_prepared_copy_after_its_source_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first, second = root / "first.pdf", root / "second.pdf"
+            for source in (first, second):
+                self._write_sheet(source)
+
+            prepare = delivery_module._prepare_delivery
+
+            def prepare_then_edit(source, target):
+                result = prepare(source, target)
+                if source == second.resolve():
+                    with pymupdf.open(first) as document:
+                        document[0].insert_text((5, 40), "Newer edit")
+                        document.saveIncr()
+                return result
+
+            with patch.object(sys, "argv", ["pdf_delivery.py", str(first), str(second), "--send-saved"]), \
+                    patch.object(delivery_module, "_prepare_delivery", side_effect=prepare_then_edit), \
+                    patch.object(delivery_module, "send_saved") as send:
+                with self.assertRaisesRegex(DeliveryError, "Source PDF changed before sending"):
+                    delivery_module.main()
+            send.assert_not_called()
+
     @staticmethod
     def _run_batch(sources: list[Path], output: Path | None = None) -> tuple[int, str, str]:
         argv = ["pdf_delivery.py", *map(str, sources)]
