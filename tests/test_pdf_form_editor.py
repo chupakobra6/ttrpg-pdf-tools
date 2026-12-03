@@ -29,6 +29,39 @@ class NormalizeTextTests(unittest.TestCase):
 
 
 class GenericTtrpgFormTests(IsolatedPDFTestCase):
+    def test_autosize_persists_font_and_appearance_without_widget_da(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "sheet.pdf"
+            value = "oversized label expected to shrink"
+            with pymupdf.open() as document:
+                page = document.new_page()
+                widget = pymupdf.Widget()
+                widget.field_name = "label"
+                widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+                widget.field_value = value
+                widget.text_font = "Cour"
+                widget.text_fontsize = 32
+                widget.text_color = (0.1, 0.2, 0.3)
+                widget.rect = pymupdf.Rect(20, 20, 204, 36)
+                page.add_widget(widget)
+                document.save(source)
+
+            editor = PdfFormEditor(source)
+            try:
+                self.assertGreater(editor.autosize_text_fields(), 0)
+                editor.save()
+            finally:
+                editor.close()
+
+            with pymupdf.open(source) as saved:
+                page = saved[0]
+                widget = page.first_widget
+                self.assertEqual(value, widget.field_value)
+                self.assertEqual("Cour", widget.text_font)
+                self.assertEqual([0.1, 0.2, 0.3], widget.text_color)
+                self.assertLess(widget.text_fontsize, 32)
+                self.assertEqual(value, page.get_text().strip())
+
     def test_remaster_updates_visible_widgets_and_canonical_parent(self) -> None:
         template = ROOT / "templates/pathfinder-2e/RM_CharacterSheet_Fillable.pdf"
         original = template.read_bytes()

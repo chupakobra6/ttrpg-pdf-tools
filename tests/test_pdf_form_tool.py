@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import pymupdf
 
@@ -13,9 +14,44 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tests._pdf_test_support import IsolatedPDFTestCase
+from scripts.pdf_form_tool import wait_until_file_stable, watch_saves
 
 
 class AutosizeCliTests(IsolatedPDFTestCase):
+    def test_removed_source_does_not_stop_directory_watch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            removed, next_pdf = root / "gone.pdf", root / "next.pdf"
+            for path in (removed, next_pdf):
+                path.write_bytes(b"watch initial")
+            output = root / "copies"
+
+            def poll_actions():
+                removed.write_bytes(b"changed, then removed")
+                next_pdf.write_bytes(b"new state")
+                yield
+                removed.unlink()
+                yield
+                # The next source gets its two stability checks.
+                for _ in range(2):
+                    yield
+                raise KeyboardInterrupt
+
+            actions = poll_actions()
+            with (
+                patch("scripts.pdf_form_tool.time.sleep", side_effect=lambda _: next(actions)),
+                patch("scripts.pdf_form_tool.run_once", return_value=2) as render,
+            ):
+                self.assertEqual(watch_saves(root, lambda: sorted(root.glob("*.pdf")), "filled", 0.75, output), 0)
+            render.assert_called_once_with(next_pdf, "filled", output / next_pdf.name)
+
+    def test_changing_source_yields_to_the_next_scan(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "sheet.pdf"
+            source.write_bytes(b"watch initial")
+            with patch("scripts.pdf_form_tool.time.sleep", side_effect=lambda _: source.write_bytes(b"second write")):
+                self.assertIsNone(wait_until_file_stable(source, 0.1))
+
     def test_output_copy_exists_even_when_autosize_changes_no_fields(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

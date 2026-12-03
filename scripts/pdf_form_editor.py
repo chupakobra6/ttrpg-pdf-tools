@@ -79,7 +79,7 @@ def normalize_text(value: str | None) -> str:
 
 
 def build_font(font_name: str | None) -> pymupdf.Font:
-    candidates = [font_name, "Helvetica", "helv"]
+    candidates = [font_name, font_name.lower() if font_name else None, "helv"]
     for candidate in candidates:
         if not candidate:
             continue
@@ -825,6 +825,30 @@ class PdfFormEditor:
                 updated += self._apply_text_widget_font_size(ref, target_size)
         return updated
 
+    def _text_widget_appearance(self, widget: pymupdf.Widget) -> str:
+        xref = widget.xref
+        visited: set[int] = set()
+        while xref not in visited:
+            visited.add(xref)
+            kind, appearance = self.doc.xref_get_key(xref, "DA")
+            if kind == "string":
+                return appearance
+            kind, parent = self.doc.xref_get_key(xref, "Parent")
+            if kind != "xref":
+                break
+            xref = int(parent.split()[0])
+
+        kind, appearance = self.doc.xref_get_key(self.doc.pdf_catalog(), "AcroForm/DA")
+        if kind == "string":
+            return appearance
+
+        # Some forms keep the font and colour only in the appearance stream.
+        font = (widget.text_font or "Helv").lstrip("/")
+        components = widget.text_color or [0]
+        operator = {1: "g", 3: "rg", 4: "k"}.get(len(components))
+        color = " ".join(f"{value:g}" for value in components) + f" {operator}" if operator else "0 g"
+        return f"{color} /{font} 0 Tf"
+
     def _apply_text_widget_font_size(self, ref: WidgetRef, size: float) -> int:
         widget = ref.widget
         if widget.field_flags & pymupdf.PDF_FIELD_IS_READ_ONLY:
@@ -833,16 +857,13 @@ class PdfFormEditor:
         if abs(current_size - size) < 0.05:
             return 0
 
+        target_da = build_da(self._text_widget_appearance(widget), size)
+        # MuPDF renders using the explicit DA when the widget has an existing AP.
+        self.doc.xref_set_key(ref.xref, "DA", pymupdf.get_pdf_str(target_da))
         widget.text_fontsize = size
         widget.update()
 
         updated = 1
-        target_da = build_da(
-            self.doc.xref_get_key(ref.xref, "DA")[1]
-            if self.doc.xref_get_key(ref.xref, "DA")[0] == "string"
-            else "",
-            size,
-        )
         for xref in self.field_xrefs_by_name.get(ref.name, []):
             if xref == ref.xref:
                 continue
@@ -850,7 +871,7 @@ class PdfFormEditor:
             current_da = da_value if da_type == "string" else ""
             if current_da == target_da:
                 continue
-            self.doc.xref_set_key(xref, "DA", f"({target_da})")
+            self.doc.xref_set_key(xref, "DA", pymupdf.get_pdf_str(target_da))
             updated += 1
         return updated
 
