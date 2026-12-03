@@ -1098,7 +1098,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Serve a local visual editor for a fillable PDF.")
     parser.add_argument("input_pdf", nargs="?", type=Path, help="Working PDF. Without it, start in the library.")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8123)
+    parser.add_argument("--port", type=int, default=8123, help="Local port (default: 8123). Use 0 for a free port.")
     parser.add_argument(
         "--autosize",
         choices=("none", "filled", "all"),
@@ -1144,7 +1144,7 @@ def main() -> int:
         scale=args.scale,
     )
     server = ThreadingHTTPServer((args.host, args.port), build_handler(state))
-    url = f"http://{args.host}:{args.port}/" + ("" if pdf_path else "library")
+    url = f"http://{args.host}:{server.server_port}/" + ("" if pdf_path else "library")
     print(f"Serving PDF visual editor for {pdf_path}" if pdf_path else "Serving NRI PDF library")
     print(f"Open: {url}")
     if args.open_browser:

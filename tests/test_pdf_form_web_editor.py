@@ -13,6 +13,7 @@ import unittest
 import urllib.parse
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 import pymupdf
 
@@ -24,11 +25,26 @@ for candidate in (ROOT, SCRIPTS):
         sys.path.insert(0, str(candidate))
 
 from scripts.pdf_form_editor import PdfFormEditor  # noqa: E402
-from scripts.pdf_form_web_editor import AppState, build_handler  # noqa: E402
+from scripts.pdf_form_web_editor import AppState, build_handler, main  # noqa: E402
 from tests._pdf_test_support import IsolatedPDFTestCase  # noqa: E402
 
 
 class PdfFormWebEditorTests(IsolatedPDFTestCase):
+    def test_dynamic_port_is_printed_and_passed_to_chrome(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as picker,
+            patch.object(sys, "argv", ["editor", "--picker-dir", picker, "--port", "0", "--open-browser"]),
+            patch.object(ThreadingHTTPServer, "serve_forever", autospec=True, side_effect=KeyboardInterrupt) as serve,
+            patch("scripts.pdf_form_web_editor.subprocess.Popen") as chrome,
+            patch("builtins.print") as output,
+        ):
+            self.assertEqual(main(), 0)
+            server = serve.call_args.args[0]
+            self.assertGreater(server.server_port, 0)
+            url = f"http://127.0.0.1:{server.server_port}/library"
+            output.assert_any_call(f"Open: {url}")
+            chrome.assert_called_once_with(["open", "-a", "Google Chrome", url])
+
     def test_unsupported_list_field_is_view_only_and_preserved_on_save(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
