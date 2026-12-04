@@ -256,6 +256,65 @@ class AppleDeliveryTests(IsolatedPDFTestCase):
                     delivery_module.main()
             send.assert_not_called()
 
+    def test_batch_timeout_preserves_verified_prefix_and_stops_before_next_send(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sources = [root / f"{stem}.pdf" for stem in ("first", "stalled", "remaining")]
+            for source in sources:
+                self._write_sheet(source)
+            original_hashes = [digest(source) for source in sources]
+            helper = root / "telegram-harvest"
+            helper.write_text(
+                f"#!{sys.executable}\n"
+                """import json, sys, time
+from pathlib import Path
+
+pdf = Path(sys.argv[sys.argv.index("--file") + 1])
+with Path(__file__).with_name("attempts").open("a") as log:
+    print(pdf.name, file=log)
+print(json.dumps({
+    "destination": "saved_messages",
+    "profile": {"username": "Pheik13"},
+    "message": {"message_id": 42, "attachments": [{
+        "file_name": pdf.name, "mime_type": "application/pdf", "size": pdf.stat().st_size,
+    }]},
+    "verified": True,
+}), flush=True)
+if pdf.name.startswith("stalled"):
+    time.sleep(3)
+""",
+                encoding="utf-8",
+            )
+            helper.chmod(0o700)
+            run_cli = """
+import functools, sys
+from pathlib import Path
+from scripts import pdf_delivery
+
+pdf_delivery.send_saved = functools.partial(pdf_delivery.send_saved, helper=Path(sys.argv.pop(1)))
+pdf_delivery.TELEGRAM_SEND_TIMEOUT_SECONDS = 1
+raise SystemExit(pdf_delivery.main())
+"""
+            completed = subprocess.run(
+                self.isolated_python("-c", run_cli, str(helper), *map(str, sources), "--send-saved"),
+                cwd=ROOT, capture_output=True, text=True, timeout=10,
+            )
+
+            expected_names = [delivery_filename(source) for source in sources]
+            self.assertEqual(completed.returncode, 1, completed.stderr)
+            self.assertIn(expected_names[1], completed.stderr)
+            self.assertIn("outcome is unknown", completed.stderr)
+            self.assertIn("Check Saved Messages before retrying", completed.stderr)
+            self.assertNotIn("Traceback", completed.stderr)
+            receipt, = (json.loads(row) for row in completed.stdout.splitlines())
+            self.assertEqual(receipt["telegram"]["file_name"], expected_names[0])
+            self.assertEqual(receipt["telegram"]["message_id"], 42)
+            self.assertTrue(receipt["telegram"]["verified"])
+            self.assertEqual((root / "attempts").read_text().splitlines(), expected_names[:2])
+            self.assertEqual([digest(source) for source in sources], original_hashes)
+            for name in expected_names:
+                self.assertTrue((root / "iphone-ipad" / name).is_file())
+
     @staticmethod
     def _run_batch(sources: list[Path], output: Path | None = None) -> tuple[int, str, str]:
         argv = ["pdf_delivery.py", *map(str, sources)]
@@ -327,6 +386,7 @@ class TelegramDeliveryTests(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                timeout=delivery_module.TELEGRAM_SEND_TIMEOUT_SECONDS,
             )
 
     def test_send_saved_rejects_wrong_filename(self) -> None:

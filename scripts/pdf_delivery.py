@@ -24,6 +24,7 @@ else:
 DELIVERY_DPI = 300
 JPEG_QUALITY = 92
 DELIVERY_SUFFIX = "_iPhone_iPad"
+TELEGRAM_SEND_TIMEOUT_SECONDS = 300
 TELEGRAM_HELPER = (
     Path(__file__).resolve().parents[2]
     / "telegram-harvest"
@@ -284,6 +285,7 @@ def send_saved(
         check=True,
         capture_output=True,
         text=True,
+        timeout=TELEGRAM_SEND_TIMEOUT_SECONDS,
     )
     try:
         payload = json.loads(completed.stdout)
@@ -362,7 +364,14 @@ def main() -> int:
                 raise DeliveryError(f"Source PDF changed before sending: {source}")
             if sha256(output) != result["output_sha256"]:
                 raise DeliveryError(f"Delivery PDF changed before sending: {output}")
-            payload = send_saved(output, args.caption or default_caption(output))
+            try:
+                payload = send_saved(output, args.caption or default_caption(output))
+            except subprocess.TimeoutExpired:
+                parser.exit(
+                    1,
+                    f"Telegram delivery timed out after {TELEGRAM_SEND_TIMEOUT_SECONDS} seconds "
+                    f"for {output.name}; outcome is unknown. Check Saved Messages before retrying.\n",
+                )
             result["telegram"] = {
                 "verified": payload["verified"],
                 "message_id": payload["message"]["message_id"],
