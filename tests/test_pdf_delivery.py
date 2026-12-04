@@ -256,13 +256,9 @@ class AppleDeliveryTests(IsolatedPDFTestCase):
                     delivery_module.main()
             send.assert_not_called()
 
-    def test_batch_timeout_preserves_verified_prefix_and_stops_before_next_send(self) -> None:
+    def test_batch_stops_at_unknown_outcome_and_preserves_verified_prefix(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            sources = [root / f"{stem}.pdf" for stem in ("first", "stalled", "remaining")]
-            for source in sources:
-                self._write_sheet(source)
-            original_hashes = [digest(source) for source in sources]
             helper = root / "telegram-harvest"
             helper.write_text(
                 f"#!{sys.executable}\n"
@@ -270,23 +266,43 @@ class AppleDeliveryTests(IsolatedPDFTestCase):
 from pathlib import Path
 
 pdf = Path(sys.argv[sys.argv.index("--file") + 1])
+case = pdf.stem.removesuffix("_iPhone_iPad")
 with Path(__file__).with_name("attempts").open("a") as log:
     print(pdf.name, file=log)
-print(json.dumps({
+
+response = {
     "destination": "saved_messages",
     "profile": {"username": "Pheik13"},
     "message": {"message_id": 42, "attachments": [{
         "file_name": pdf.name, "mime_type": "application/pdf", "size": pdf.stat().st_size,
     }]},
     "verified": True,
-}), flush=True)
-if pdf.name.startswith("stalled"):
+}
+if case == "malformed":
+    print("SYNTHETIC_PRIVATE_HELPER_OUTPUT")
+    sys.exit(0)
+if case == "invalid_utf8":
+    sys.stdout.buffer.write(b"\\xff")
+    sys.exit(0)
+if case == "bad_shape":
+    response["profile"] = []
+if case == "wrong_file":
+    response["message"]["attachments"][0]["file_name"] = "other.pdf"
+if case == "missing_id":
+    del response["message"]["message_id"]
+if case == "invalid_id":
+    response["message"]["message_id"] = True
+print(json.dumps(response), flush=True)
+if case == "failed":
+    print("SYNTHETIC_PRIVATE_HELPER_OUTPUT", file=sys.stderr)
+    sys.exit(5)
+if case == "stalled":
     time.sleep(3)
 """,
                 encoding="utf-8",
             )
             helper.chmod(0o700)
-            run_cli = """
+            launch = """
 import functools, sys
 from pathlib import Path
 from scripts import pdf_delivery
@@ -295,25 +311,64 @@ pdf_delivery.send_saved = functools.partial(pdf_delivery.send_saved, helper=Path
 pdf_delivery.TELEGRAM_SEND_TIMEOUT_SECONDS = 1
 raise SystemExit(pdf_delivery.main())
 """
-            completed = subprocess.run(
-                self.isolated_python("-c", run_cli, str(helper), *map(str, sources), "--send-saved"),
-                cwd=ROOT, capture_output=True, text=True, timeout=10,
-            )
 
-            expected_names = [delivery_filename(source) for source in sources]
+            def run_cli(executable, *args):
+                return subprocess.run(
+                    self.isolated_python("-c", launch, str(executable), *map(str, args)),
+                    cwd=ROOT, capture_output=True, text=True, timeout=10,
+                )
+
+            attempts = root / "attempts"
+            for case in ("stalled", "failed", "malformed", "invalid_utf8", "bad_shape", "wrong_file", "missing_id", "invalid_id"):
+                with self.subTest(case=case):
+                    workspace = root / case
+                    workspace.mkdir()
+                    sources = [workspace / f"{stem}.pdf" for stem in ("first", case, "remaining")]
+                    for source in sources:
+                        self._write_sheet(source)
+                    original_hashes = [digest(source) for source in sources]
+                    attempts.write_text("", encoding="utf-8")
+
+                    completed = run_cli(helper, *sources, "--send-saved")
+
+                    expected_names = [delivery_filename(source) for source in sources]
+                    self.assertEqual(completed.returncode, 1, completed.stderr)
+                    self.assertIn(expected_names[1], completed.stderr)
+                    self.assertIn("outcome is unknown", completed.stderr)
+                    self.assertIn("Check Saved Messages before retrying", completed.stderr)
+                    self.assertNotIn("Traceback", completed.stderr)
+                    self.assertNotIn("SYNTHETIC_PRIVATE_HELPER_OUTPUT", completed.stderr)
+                    self.assertNotIn("Версия для iPhone/iPad", completed.stderr)
+                    receipt, = (json.loads(row) for row in completed.stdout.splitlines())
+                    self.assertEqual(receipt["telegram"]["file_name"], expected_names[0])
+                    self.assertEqual(receipt["telegram"]["message_id"], 42)
+                    self.assertTrue(receipt["telegram"]["verified"])
+                    self.assertEqual(attempts.read_text().splitlines(), expected_names[:2])
+                    self.assertEqual([digest(source) for source in sources], original_hashes)
+                    for name in expected_names:
+                        self.assertTrue((workspace / "iphone-ipad" / name).is_file())
+
+            source = root / "failed.pdf"
+            self._write_sheet(source)
+            caption = "SYNTHETIC_PRIVATE_CAPTION"
+            completed = run_cli(helper, source, "--send-saved", "--caption", caption)
             self.assertEqual(completed.returncode, 1, completed.stderr)
-            self.assertIn(expected_names[1], completed.stderr)
             self.assertIn("outcome is unknown", completed.stderr)
-            self.assertIn("Check Saved Messages before retrying", completed.stderr)
-            self.assertNotIn("Traceback", completed.stderr)
-            receipt, = (json.loads(row) for row in completed.stdout.splitlines())
-            self.assertEqual(receipt["telegram"]["file_name"], expected_names[0])
-            self.assertEqual(receipt["telegram"]["message_id"], 42)
-            self.assertTrue(receipt["telegram"]["verified"])
-            self.assertEqual((root / "attempts").read_text().splitlines(), expected_names[:2])
-            self.assertEqual([digest(source) for source in sources], original_hashes)
-            for name in expected_names:
-                self.assertTrue((root / "iphone-ipad" / name).is_file())
+            self.assertNotIn(caption, completed.stderr)
+            self.assertEqual(completed.stdout, "")
+
+            missing = root / "missing-harvest"
+            unlaunchable = root / "unlaunchable-harvest"
+            unlaunchable.touch()
+            for executable, diagnostic in [(missing, "helper not found"), (unlaunchable, "helper could not start")]:
+                with self.subTest(executable=executable):
+                    completed = run_cli(executable, source, "--send-saved")
+                    self.assertEqual(completed.returncode, 1, completed.stderr)
+                    self.assertIn(diagnostic, completed.stderr)
+                    self.assertIn(delivery_filename(source), completed.stderr)
+                    self.assertNotIn("outcome is unknown", completed.stderr)
+                    self.assertNotIn("Traceback", completed.stderr)
+                    self.assertEqual(completed.stdout, "")
 
     @staticmethod
     def _run_batch(sources: list[Path], output: Path | None = None) -> tuple[int, str, str]:

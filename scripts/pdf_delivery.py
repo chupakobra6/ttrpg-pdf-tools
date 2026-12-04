@@ -37,6 +37,14 @@ class DeliveryError(RuntimeError):
     """Raised when preparation or Telegram readback violates the delivery contract."""
 
 
+class TelegramHelperUnavailable(DeliveryError):
+    """The helper could not be started and could not send a message."""
+
+
+class TelegramOutcomeUnknown(DeliveryError):
+    """There is no verified readback after an attempted delivery."""
+
+
 def sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -269,47 +277,65 @@ def send_saved(
     path = path.resolve()
     helper = helper.resolve()
     if not helper.is_file():
-        raise DeliveryError(f"Telegram Harvest helper not found: {helper}")
-    completed = subprocess.run(
-        [
-            str(helper),
-            "--profile",
-            "main",
-            "send-saved",
-            "--file",
-            str(path),
-            "--caption",
-            caption,
-            "--json",
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=TELEGRAM_SEND_TIMEOUT_SECONDS,
-    )
+        raise TelegramHelperUnavailable(f"Telegram Harvest helper not found: {helper}")
+    try:
+        completed = subprocess.run(
+            [
+                str(helper),
+                "--profile",
+                "main",
+                "send-saved",
+                "--file",
+                str(path),
+                "--caption",
+                caption,
+                "--json",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=TELEGRAM_SEND_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        raise TelegramOutcomeUnknown(
+            f"Telegram delivery timed out after {TELEGRAM_SEND_TIMEOUT_SECONDS} seconds"
+        ) from None
+    except (subprocess.CalledProcessError, UnicodeError, OSError) as error:
+        if isinstance(error, OSError) and error.filename == str(helper):
+            raise TelegramHelperUnavailable("Telegram Harvest helper could not start") from None
+        raise TelegramOutcomeUnknown("Telegram Harvest did not return a verified readback") from None
+
     try:
         payload = json.loads(completed.stdout)
-        profile = payload["profile"]
+        username = payload["profile"]["username"]
         message = payload["message"]
+        message_id = message["message_id"]
         attachments = message["attachments"]
-    except (KeyError, TypeError, json.JSONDecodeError) as error:
-        raise DeliveryError("Telegram helper returned invalid readback JSON") from error
-    expected_attachment = {
-        "file_name": path.name,
-        "mime_type": "application/pdf",
-        "size": path.stat().st_size,
-    }
+    except (KeyError, TypeError, ValueError, RecursionError):
+        raise TelegramOutcomeUnknown("Telegram helper returned invalid readback JSON") from None
+    try:
+        expected_attachment = {
+            "file_name": path.name,
+            "mime_type": "application/pdf",
+            "size": path.stat().st_size,
+        }
+    except OSError:
+        raise TelegramOutcomeUnknown("Telegram readback could not be compared to the local PDF") from None
     if (
         payload.get("verified") is not True
         or payload.get("destination") != "saved_messages"
-        or profile.get("username") != "Pheik13"
+        or username != "Pheik13"
+        or type(message_id) is not int
+        or message_id <= 0
+        or not isinstance(attachments, list)
         or len(attachments) != 1
+        or not isinstance(attachments[0], dict)
         or any(
             attachments[0].get(key) != value
             for key, value in expected_attachment.items()
         )
     ):
-        raise DeliveryError("Telegram Saved Messages readback did not match the sent PDF")
+        raise TelegramOutcomeUnknown("Telegram Saved Messages readback did not match the sent PDF")
     return payload
 
 
@@ -366,11 +392,12 @@ def main() -> int:
                 raise DeliveryError(f"Delivery PDF changed before sending: {output}")
             try:
                 payload = send_saved(output, args.caption or default_caption(output))
-            except subprocess.TimeoutExpired:
+            except TelegramHelperUnavailable as error:
+                parser.exit(1, f"{error} for {output.name}. The helper did not run.\n")
+            except TelegramOutcomeUnknown as error:
                 parser.exit(
                     1,
-                    f"Telegram delivery timed out after {TELEGRAM_SEND_TIMEOUT_SECONDS} seconds "
-                    f"for {output.name}; outcome is unknown. Check Saved Messages before retrying.\n",
+                    f"{error} for {output.name}; outcome is unknown. Check Saved Messages before retrying.\n",
                 )
             result["telegram"] = {
                 "verified": payload["verified"],
