@@ -2,7 +2,6 @@
 __pycache__/
 *.py[cod]
 .venv/
-.python-version
 
 .tmp_*
 .bak_*
