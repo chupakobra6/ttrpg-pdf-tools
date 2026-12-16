@@ -13,6 +13,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 from email.parser import BytesParser
 from email.policy import default as email_policy_default
+from email.utils import collapse_rfc2231_value
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -85,7 +86,11 @@ def parse_form_data(handler: BaseHTTPRequestHandler) -> ParsedForm:
         name = part.get_param("name", header="content-disposition")
         if not name:
             continue
-        body = part.get_payload(decode=True) or b""
+        if isinstance(name, tuple):
+            name = collapse_rfc2231_value(name)
+        body = part.get_payload(decode=True)
+        if not isinstance(body, bytes):
+            raise ValueError("Expected a flat multipart form")
         filename = part.get_filename()
         if filename:
             files[name] = body
@@ -449,15 +454,11 @@ def html_page(title: str, body: str) -> bytes:
 </html>""".encode("utf-8")
 
 
-def get_page_specs(pdf_path: Path) -> list[PageSpec]:
-    doc = pymupdf.open(pdf_path)
-    try:
-        return [
-            PageSpec(page_number=page.number, width=page.rect.width, height=page.rect.height)
-            for page in doc
-        ]
-    finally:
-        doc.close()
+def page_specs(doc: pymupdf.Document) -> list[PageSpec]:
+    return [
+        PageSpec(page_number=index, width=page.rect.width, height=page.rect.height)
+        for index, page in enumerate(doc.pages())
+    ]
 
 
 def default_picker_root() -> Path:
@@ -828,14 +829,18 @@ def build_handler(state: AppState):
         def do_POST(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
             print(f"[pdf-web] POST {parsed.path}")
-            if parsed.path in ("/library/add", "/library/create"):
-                self._library_post(parsed.path)
-                return
-            if parsed.path != "/save":
+            if parsed.path not in ("/save", "/library/add", "/library/create"):
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
+            try:
+                form = parse_form_data(self)
+            except (ValueError, LookupError):
+                self.send_error(HTTPStatus.BAD_REQUEST, "Invalid form data")
+                return
+            if parsed.path != "/save":
+                self._library_post(parsed.path, form)
+                return
 
-            form = parse_form_data(self)
             expected_pdf_path = form.getfirst("expected_pdf_path", "").strip()
             expected_revision_raw = form.getfirst("expected_pdf_revision", "").strip()
             editor = None
@@ -969,8 +974,7 @@ def build_handler(state: AppState):
                 body = '<div class="wrap"><p>'+html.escape(str(exc))+'</p><a href="/library">Вернуться в библиотеку</a></div>'
                 self._respond(html_page("Ошибка библиотеки", body), status=HTTPStatus.BAD_REQUEST)
 
-        def _library_post(self, path: str) -> None:
-            form = parse_form_data(self)
+        def _library_post(self, path: str, form: ParsedForm) -> None:
             try:
                 if form.getfirst("session") != state.session_id:
                     raise FileConflict("Страница библиотеки устарела. Открой её заново.")
@@ -1007,8 +1011,7 @@ def build_handler(state: AppState):
                     return
                 editor = PdfFormEditor(pdf_path, profile_root=state.library_root)
                 try:
-                    pages = [PageSpec(i, page.rect.width, page.rect.height)
-                             for i, page in enumerate(editor.doc)]
+                    pages = page_specs(editor.doc)
                     editable = editor.editable_field_types()
                     content = render_index(
                         pdf_path, state.picker_root, pages, [field for field in editor.list_fields() if field.name in editable],
@@ -1079,8 +1082,9 @@ def build_handler(state: AppState):
             except ValueError:
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
-            pages = get_page_specs(pdf_path)
-            if page_number < 0 or page_number >= len(pages):
+            with pymupdf.open(pdf_path) as doc:
+                page_count = doc.page_count
+            if page_number < 0 or page_number >= page_count:
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
             print(f"[pdf-web] render page png page={page_number}")
@@ -1152,9 +1156,10 @@ def main() -> int:
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        return 0
+        pass
     finally:
         server.server_close()
+    return 0
 
 
 if __name__ == "__main__":

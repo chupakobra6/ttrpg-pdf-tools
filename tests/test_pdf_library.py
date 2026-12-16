@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
-import base64
-import re
 from pathlib import Path
 import sys
 import tempfile
@@ -41,6 +39,18 @@ def profile_data() -> dict:
 
 
 class PdfLibraryTests(IsolatedPDFTestCase):
+    def test_catalog_requires_a_nonempty_list_of_known_systems(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            library, _ = fixture(Path(tmp))
+            catalog = json.loads(library.public_catalog.read_text())
+            for systems in (None, True, "example-game", [], [False], ["missing"]):
+                with self.subTest(systems=systems):
+                    catalog["items"] = [{"id": "test", "title": "Test", "kind": "template",
+                                         "path": "source.pdf", "systems": systems}]
+                    write_json(library.public_catalog, catalog)
+                    with self.assertRaises(ValueError):
+                        library.catalog()
+
     def test_import_filter_new_system_and_duplicate(self):
         with tempfile.TemporaryDirectory() as tmp:
             library, data = fixture(Path(tmp))
@@ -223,12 +233,7 @@ class PdfLibraryTests(IsolatedPDFTestCase):
             self.assertEqual(inspect_pdf(pdf.read_bytes())['readonly_fields'],1)
 
 
-class LibraryHttpTests(IsolatedPDFTestCase):
-    _start_server = web_tests.PdfFormWebEditorTests._start_server
-    _request = web_tests.PdfFormWebEditorTests._request
-    _multipart_body = web_tests.PdfFormWebEditorTests._multipart_body
-    _form_tokens = web_tests.PdfFormWebEditorTests._form_tokens
-
+class LibraryHttpTests(web_tests.PDFHttpTestCase):
     def test_view_only_pdf_never_enters_copy_or_save_flow(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -239,7 +244,7 @@ class LibraryHttpTests(IsolatedPDFTestCase):
                                       ('List only', pymupdf.PDF_WIDGET_TYPE_LISTBOX), ('Reference', 'reference')):
                 with self.subTest(title=title):
                     kind = 'reference' if field_type == 'reference' else 'template'
-                    if kind == 'reference':
+                    if field_type == 'reference':
                         data = fillable
                     else:
                         with pymupdf.open() as document:
@@ -311,6 +316,8 @@ class LibraryHttpTests(IsolatedPDFTestCase):
             status,_,_ = self._request(server,'POST','/library/create',create,{'Content-Type':'application/x-www-form-urlencoded'})
             self.assertEqual(status,303)
             target = state.pdf_path
+            if target is None:
+                self.fail("Creating a working copy did not select a PDF")
             body,content_type = self._multipart_body({**self._form_tokens(server),'text:Name':'Edited via HTTP','check:Ready':'on'}, {})
             status,_,_ = self._request(server,'POST','/save',body,{'Content-Type':content_type})
             self.assertEqual(status,303)
@@ -340,7 +347,7 @@ class LibraryHttpTests(IsolatedPDFTestCase):
                 status,_,page = self._request(server,'POST','/library/add',body,{'Content-Type':content_type})
                 self.assertEqual(status,400 if filename.endswith('.txt') else 409)
                 self.assertIn(b'Keep draft',page)
-                self.assertIn(b'files_base64',base64.b64decode(re.search(rb'data:application/json;base64,([^\']+)',page)[1]))
+                self.assertIn(b'files_base64', self._draft_bytes(page))
             self.assertFalse(library.list_items())
 
 

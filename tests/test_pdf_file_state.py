@@ -86,8 +86,12 @@ finally:
                 for name in ("First", "Second")]
             try:
                 for child in children:
+                    if child.stdout is None:
+                        self.fail("Missing child stdout pipe")
                     self.assertEqual(child.stdout.readline().strip(), "ready")
                 for child in children:
+                    if child.stdin is None:
+                        self.fail("Missing child stdin pipe")
                     child.stdin.write("go\n")
                     child.stdin.flush()
                 outputs = [child.communicate(timeout=10) for child in children]

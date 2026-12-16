@@ -29,6 +29,16 @@ class NormalizeTextTests(unittest.TestCase):
 
 
 class GenericTtrpgFormTests(IsolatedPDFTestCase):
+    def test_autosize_rejects_widget_without_geometry(self) -> None:
+        from tests.test_pdf_file_state import make_pdf
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "sheet.pdf"
+            make_pdf(source)
+            editor = PdfFormEditor(source)
+            self.addCleanup(editor.close)
+            with self.assertRaisesRegex(ValueError, "Name"):
+                editor.compute_font_size(pymupdf.Widget(), "Label", "Name")
+
     def test_autosize_persists_font_and_appearance_without_widget_da(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "sheet.pdf"
@@ -41,7 +51,7 @@ class GenericTtrpgFormTests(IsolatedPDFTestCase):
                 widget.field_value = value
                 widget.text_font = "Cour"
                 widget.text_fontsize = 32
-                widget.text_color = (0.1, 0.2, 0.3)
+                widget.text_color = [0.1, 0.2, 0.3]
                 widget.rect = pymupdf.Rect(20, 20, 204, 36)
                 page.add_widget(widget)
                 document.save(source)

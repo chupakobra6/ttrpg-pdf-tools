@@ -94,13 +94,13 @@ class PdfLibrary:
                     raise ValueError(f'Система определена дважды: {identifier}')
                 systems[identifier] = system
             for item in data['items']:
-                if not isinstance(item,dict) or not all(isinstance(item.get(key),str) for key in ('id','title','kind','path')) or not isinstance(item.get('systems'),list) or not all(isinstance(s,str) for s in item['systems']):
+                if not isinstance(item,dict) or not all(isinstance(item.get(key),str) for key in ('id','title','kind','path')):
                     raise ValueError('Некорректная запись материала в каталоге')
                 if item.get('profile') is not None and not isinstance(item['profile'],str):
                     raise ValueError(f'Некорректный профиль материала: {item["id"]}')
                 if item['id'] in ids or not re.fullmatch(r'[a-z0-9][a-z0-9-]*',item['id']):
                     raise ValueError('Повторный или некорректный ID материала')
-                if item['kind'] not in KINDS or not item.get('systems') or not item.get('title'):
+                if item['kind'] not in KINDS or not item.get('title'):
                     raise ValueError(f'Некорректный материал: {item["id"]}')
                 ids.add(item['id'])
                 resolved = self.resolve_path(item['path'])
@@ -109,7 +109,10 @@ class PdfLibrary:
                     raise ValueError(f'Публичный и личный каталоги перепутаны: {item["id"]}')
                 items.append({**item,'private':private})
         for item in items:
-            if not set(item['systems']).issubset(systems):
+            linked_systems = item.get('systems')
+            if not isinstance(linked_systems, list) or not linked_systems or not all(isinstance(s, str) for s in linked_systems):
+                raise ValueError(f'Некорректные системы материала: {item["id"]}')
+            if not set(linked_systems).issubset(systems):
                 raise ValueError(f'Неизвестная система материала: {item["id"]}')
         return {'schema_version':1,'systems':list(systems.values()),'items':items}
 
@@ -154,7 +157,9 @@ class PdfLibrary:
         return profile
 
     def add(self, data: bytes, filename: str, system: str, title: str, kind: str = 'template',
-            system_name: str = '', profile_data: dict | None = None) -> dict:
+            system_name: str = '', profile_data: object = None) -> dict:
+        if profile_data is not None and not isinstance(profile_data, dict):
+            raise ValueError('Профиль должен быть объектом JSON')
         if kind not in KINDS or not title.strip() or not re.fullmatch(r'[a-z0-9][a-z0-9-]*',system):
             raise ValueError('Укажи название, вид материала и ID системы латиницей с дефисами')
         if Path(filename).suffix.lower() != '.pdf':

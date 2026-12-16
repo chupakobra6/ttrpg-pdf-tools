@@ -380,6 +380,8 @@ raise SystemExit(pdf_delivery.main())
             try:
                 status = delivery_module.main()
             except SystemExit as error:
+                if not isinstance(error.code, int):
+                    raise AssertionError(f"Expected a numeric exit status: {error.code!r}") from error
                 status = error.code
         return status, stdout.getvalue(), stderr.getvalue()
 

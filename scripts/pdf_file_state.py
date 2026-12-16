@@ -1,13 +1,13 @@
 """Stable PDF snapshots and conditional publication for this tool's writers."""
 from __future__ import annotations
 
+from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import fcntl
 import hashlib
 import os
 from pathlib import Path
-from typing import Iterator
 
 
 class FileConflict(RuntimeError):
@@ -49,7 +49,7 @@ def require_version(path: Path, expected: str | None) -> None:
 
 
 @contextmanager
-def locked_files(*paths: Path) -> Iterator[None]:
+def locked_files(*paths: Path) -> Generator[None, None, None]:
     # A stable sidecar survives os.replace. Never unlink it: waiters may hold its inode.
     lock_dir = Path.home() / '.cache' / 'ttrpg-pdf-tools' / 'locks'
     lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)

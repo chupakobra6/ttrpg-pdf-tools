@@ -29,7 +29,79 @@ from scripts.pdf_form_web_editor import AppState, build_handler, main  # noqa: E
 from tests._pdf_test_support import IsolatedPDFTestCase  # noqa: E402
 
 
-class PdfFormWebEditorTests(IsolatedPDFTestCase):
+class PDFHttpTestCase(IsolatedPDFTestCase):
+    def _draft_bytes(self, page: bytes) -> bytes:
+        encoded = re.search(rb"data:application/json;base64,([^']+)", page)
+        if encoded is None:
+            self.fail("Missing draft after failed submission")
+        return base64.b64decode(encoded[1])
+
+    def _form_tokens(self, server: ThreadingHTTPServer) -> dict[str, str]:
+        status, _, payload = self._request(server, "GET", "/")
+        self.assertEqual(status, 200)
+        return {name: html.unescape(value) for name, value in re.findall(
+            r'name="(expected_[^"]+)" value="([^"]*)"', payload.decode())}
+
+    def _start_server(self, state: AppState) -> tuple[ThreadingHTTPServer, threading.Thread]:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), build_handler(state))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 1)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server, thread
+
+    def _request(
+        self,
+        server: ThreadingHTTPServer,
+        method: str,
+        path: str,
+        body: str | bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, str], bytes]:
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        try:
+            connection.request(method, path, body=body, headers=headers or {})
+            response = connection.getresponse()
+            payload = response.read()
+            return response.status, dict(response.getheaders()), payload
+        finally:
+            connection.close()
+
+    def _multipart_body(
+        self,
+        fields: dict[str, str],
+        files: dict[str, tuple[str, bytes, str]],
+    ) -> tuple[bytes, str]:
+        boundary = "----CodexBoundary7MA4YWxkTrZu0gW"
+        chunks: list[bytes] = []
+        for name, value in fields.items():
+            chunks.extend(
+                [
+                    f"--{boundary}\r\n".encode("utf-8"),
+                    f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8"),
+                    value.encode("utf-8"),
+                    b"\r\n",
+                ]
+            )
+        for name, (filename, payload, content_type) in files.items():
+            chunks.extend(
+                [
+                    f"--{boundary}\r\n".encode("utf-8"),
+                    (
+                        f'Content-Disposition: form-data; name="{name}"; '
+                        f'filename="{filename}"\r\n'
+                    ).encode("utf-8"),
+                    f"Content-Type: {content_type}\r\n\r\n".encode("utf-8"),
+                    payload,
+                    b"\r\n",
+                ]
+            )
+        chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+        return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+class PdfFormWebEditorTests(PDFHttpTestCase):
     def test_dynamic_port_is_printed_and_passed_to_chrome(self) -> None:
         with (
             tempfile.TemporaryDirectory() as picker,
@@ -127,12 +199,6 @@ class PdfFormWebEditorTests(IsolatedPDFTestCase):
             self.assertEqual(saved.field_value("raw:Performance"), "+7")
             self.assertEqual(saved.field_value("raw:History "), "+2")
 
-    def _form_tokens(self, server: ThreadingHTTPServer) -> dict[str, str]:
-        status, _, payload = self._request(server, "GET", "/")
-        self.assertEqual(status, 200)
-        return {name: html.unescape(value) for name, value in re.findall(
-            r'name="(expected_[^"]+)" value="([^"]*)"', payload.decode())}
-
     def _make_pdf(self, path: Path) -> None:
         with pymupdf.open() as doc:
             page = doc.new_page()
@@ -142,64 +208,6 @@ class PdfFormWebEditorTests(IsolatedPDFTestCase):
             widget.rect = pymupdf.Rect(20, 20, 150, 45)
             page.add_widget(widget)
             doc.save(path)
-
-    def _start_server(self, state: AppState) -> tuple[ThreadingHTTPServer, threading.Thread]:
-        server = ThreadingHTTPServer(("127.0.0.1", 0), build_handler(state))
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(server.shutdown)
-        self.addCleanup(server.server_close)
-        self.addCleanup(thread.join, 1)
-        return server, thread
-
-    def _request(
-        self,
-        server: ThreadingHTTPServer,
-        method: str,
-        path: str,
-        body: str | bytes | None = None,
-        headers: dict[str, str] | None = None,
-    ) -> tuple[int, dict[str, str], bytes]:
-        connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
-        try:
-            connection.request(method, path, body=body, headers=headers or {})
-            response = connection.getresponse()
-            payload = response.read()
-            return response.status, dict(response.getheaders()), payload
-        finally:
-            connection.close()
-
-    def _multipart_body(
-        self,
-        fields: dict[str, str],
-        files: dict[str, tuple[str, bytes, str]],
-    ) -> tuple[bytes, str]:
-        boundary = "----CodexBoundary7MA4YWxkTrZu0gW"
-        chunks: list[bytes] = []
-        for name, value in fields.items():
-            chunks.extend(
-                [
-                    f"--{boundary}\r\n".encode("utf-8"),
-                    f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8"),
-                    value.encode("utf-8"),
-                    b"\r\n",
-                ]
-            )
-        for name, (filename, payload, content_type) in files.items():
-            chunks.extend(
-                [
-                    f"--{boundary}\r\n".encode("utf-8"),
-                    (
-                        f'Content-Disposition: form-data; name="{name}"; '
-                        f'filename="{filename}"\r\n'
-                    ).encode("utf-8"),
-                    f"Content-Type: {content_type}\r\n\r\n".encode("utf-8"),
-                    payload,
-                    b"\r\n",
-                ]
-            )
-        chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
-        return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
     def _render_page_png(self, pdf_path: Path, page_number: int) -> bytes:
         doc = pymupdf.open(pdf_path)
@@ -346,8 +354,24 @@ class PdfFormWebEditorTests(IsolatedPDFTestCase):
             after_png = self._render_page_png(pdf_path, image_page_number)
             self.assertNotEqual(before_png, after_png)
 
+    def test_nested_multipart_is_rejected_without_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pdf = root / "sheet.pdf"
+            self._make_pdf(pdf)
+            before = pdf.read_bytes()
+            server, _ = self._start_server(AppState(pdf, root, "filled", 1.0))
+            nested = b"--inner\r\nContent-Type: text/plain\r\n\r\nignored\r\n--inner--\r\n"
+            body, content_type = self._multipart_body(
+                {**self._form_tokens(server), "text:Name": "must not save"},
+                {"portrait_image": ("nested", nested, "multipart/mixed; boundary=inner")},
+            )
+            status, _, _ = self._request(server, "POST", "/save", body, {"Content-Type": content_type})
+            self.assertEqual(status, 400)
+            self.assertEqual(pdf.read_bytes(), before)
+
     def test_synthetic_multipart_save_preserves_values_and_renders_changed_text(self) -> None:
-        from test_pdf_file_state import make_pdf
+        from tests.test_pdf_file_state import make_pdf
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             pdf = root / "sheet.pdf"
@@ -405,8 +429,7 @@ class PdfFormWebEditorTests(IsolatedPDFTestCase):
                 self.assertEqual(status, 409)
                 self.assertEqual(headers["Cache-Control"], "no-store")
                 self.assertEqual(pdf.read_bytes() if pdf.exists() else None, before)
-                draft = json.loads(base64.b64decode(re.search(
-                    rb"data:application/json;base64,([^']+)", payload)[1]))
+                draft = json.loads(self._draft_bytes(payload))
                 self.assertEqual(draft["values"]["text:Name"], [draft_value])
                 self.assertEqual(draft["values"]["check:Ready"], ["on"])
                 self.assertEqual(base64.b64decode(draft["files_base64"]["portrait_image"]), upload)

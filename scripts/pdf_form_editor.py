@@ -671,6 +671,8 @@ class PdfFormEditor:
         field_name: str | None = None,
     ) -> float:
         rect = widget.rect
+        if rect is None:
+            raise ValueError(f"Не заданы границы поля {field_name or widget.field_name!r} для подбора шрифта")
         font = build_font(getattr(widget, "text_font", None))
         normalized = normalize_text(text)
         single_line = widget.text_maxlen == 1 or widget.field_flags & pymupdf.PDF_TX_FIELD_IS_COMB
