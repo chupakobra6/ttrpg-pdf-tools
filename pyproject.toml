@@ -12,3 +12,6 @@ dependencies = [
 screenshots = [
     "playwright>=1.55.0",
 ]
+dev = [
+    "ty==1.4.0",
+]

@@ -297,7 +297,7 @@ if case == "failed":
     print("SYNTHETIC_PRIVATE_HELPER_OUTPUT", file=sys.stderr)
     sys.exit(5)
 if case == "stalled":
-    time.sleep(3)
+    time.sleep(30)
 """,
                 encoding="utf-8",
             )
@@ -308,14 +308,15 @@ from pathlib import Path
 from scripts import pdf_delivery
 
 pdf_delivery.send_saved = functools.partial(pdf_delivery.send_saved, helper=Path(sys.argv.pop(1)))
-pdf_delivery.TELEGRAM_SEND_TIMEOUT_SECONDS = 1
+# Allow a cold Python startup under concurrent test load.
+pdf_delivery.TELEGRAM_SEND_TIMEOUT_SECONDS = 5
 raise SystemExit(pdf_delivery.main())
 """
 
             def run_cli(executable, *args):
                 return subprocess.run(
                     self.isolated_python("-c", launch, str(executable), *map(str, args)),
-                    cwd=ROOT, capture_output=True, text=True, timeout=10,
+                    cwd=ROOT, capture_output=True, text=True, timeout=20,
                 )
 
             attempts = root / "attempts"
@@ -334,6 +335,7 @@ raise SystemExit(pdf_delivery.main())
                     expected_names = [delivery_filename(source) for source in sources]
                     self.assertEqual(completed.returncode, 1, completed.stderr)
                     self.assertIn(expected_names[1], completed.stderr)
+                    self.assertEqual("timed out" in completed.stderr, case == "stalled")
                     self.assertIn("outcome is unknown", completed.stderr)
                     self.assertIn("Check Saved Messages before retrying", completed.stderr)
                     self.assertNotIn("Traceback", completed.stderr)

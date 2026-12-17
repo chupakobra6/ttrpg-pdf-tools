@@ -165,6 +165,8 @@ uv run python scripts/pdf_delivery.py \
 
 ## Проверка и диагностика
 
+`make check` проверяет типы в `scripts/` и `tests/` через ty, запускает все тесты и проверяет каталог библиотеки. Версии инструментов закреплены в `uv.lock`. Отдельные проверки:
+
 ```bash
 uv run python -m unittest discover -s tests
 uv run python scripts/pdf_library.py check
